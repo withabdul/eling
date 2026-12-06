@@ -485,16 +485,12 @@ pub fn spawn_detached_sleep(db_path: &Path, rules_md_path: Option<&Path>) -> Res
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub fn system_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Path::new(&format!("/proc/{pid}")).exists()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        true
-    }
+    pid != 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn system_pid_alive(pid: u32) -> bool {
+    pid != 0
 }
