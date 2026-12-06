@@ -848,3 +848,107 @@ fn retrieval_fuses_entity_graph_sqe_near_dedupe_and_recent_turns() -> Result<()>
     assert!(rendered.contains("Latest status check completed cleanly"));
     Ok(())
 }
+
+#[test]
+fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
+    use eling::core::chunking::chunk_event_content;
+    use eling::store::ChunkVectorEntry;
+
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling-v2-retrieval");
+
+    let filler = "This assistant guide covers general gardening soil drainage tips. ".repeat(30);
+    let dentist_session = format!(
+        "[2023-05-06T10:00:00Z]\n\
+         User: I visited the dentist downtown for a crown checkup.\n\
+         Assistant: {filler}\n\
+         User: The appointment went smoothly."
+    );
+    let seattle_session = format!(
+        "[2023-05-14T10:00:00Z]\n\
+         User: I flew to Seattle for a coffee roastery weekend trip.\n\
+         Assistant: {filler}\n\
+         User: Pike Place was crowded."
+    );
+    let old_dentist_session = "[2023-01-10T10:00:00Z]\n\
+         User: I visited the dentist for a routine cleaning.\n\
+         Assistant: Glad to hear that went well.";
+
+    let e_dentist = store.append_event(NewEvent {
+        session_id: "sess-dentist-may".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "session".to_string(),
+        content_raw: dentist_session.clone(),
+        occurred_at: Some("2023-05-06T10:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    let e_seattle = store.append_event(NewEvent {
+        session_id: "sess-seattle-may".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "session".to_string(),
+        content_raw: seattle_session,
+        occurred_at: Some("2023-05-14T10:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    let _e_old = store.append_event(NewEvent {
+        session_id: "sess-dentist-jan".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "session".to_string(),
+        content_raw: old_dentist_session.to_string(),
+        occurred_at: Some("2023-01-10T10:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+
+    let dentist_chunks = chunk_event_content(&dentist_session, Some("2023-05-06T10:00:00Z"));
+    assert!(dentist_chunks.len() >= 2);
+    let vec_one = vec![1.0_f32, 0.0, 0.0];
+    let entries: Vec<ChunkVectorEntry<'_>> = dentist_chunks
+        .iter()
+        .map(|c| ChunkVectorEntry {
+            record_id: &e_dentist.id,
+            chunk_index: c.chunk_index,
+            record_kind: CandidateKind::RawEvent,
+            scope_uri: &scope,
+            model_name: "test-model",
+            vector: &vec_one,
+        })
+        .collect();
+    store.upsert_chunk_vectors_batch(&entries)?;
+
+    let chunk_vec_hits = store.search_chunk_vectors(&vec_one, &scope, 5)?;
+    assert_eq!(chunk_vec_hits.len(), 1);
+    assert_eq!(chunk_vec_hits[0].0, e_dentist.id);
+
+    let retriever = HybridRetriever::new(&store, &NoopEmbedder);
+
+    let mut temporal_q = RecallQuery::new(
+        "When did I visit the dentist two weeks ago?",
+        scope.clone(),
+    );
+    temporal_q.as_of = Some("2023-05-20T12:00:00Z".to_string());
+    let temporal_res = retriever.recall(&temporal_q)?;
+    let top_temporal = temporal_res
+        .raw_evidence
+        .iter()
+        .max_by(|a, b| a.score.total_cmp(&b.score))
+        .expect("temporal match returned");
+    assert_eq!(top_temporal.id, e_dentist.id);
+
+    let mut facet_q = RecallQuery::new(
+        "How many days passed between my visit to the dentist and my trip to Seattle?",
+        scope.clone(),
+    );
+    facet_q.as_of = Some("2023-05-20T12:00:00Z".to_string());
+    let facet_res = retriever.recall(&facet_q)?;
+    let facet_ids: Vec<&str> = facet_res.raw_evidence.iter().map(|c| c.id.as_str()).collect();
+    assert!(facet_ids.contains(&e_dentist.id.as_str()));
+    assert!(facet_ids.contains(&e_seattle.id.as_str()));
+
+    let forget_report = store.forget_matching("crown checkup", &scope)?;
+    assert_eq!(forget_report.deleted_events, 1);
+    assert!(store.search_chunk_vectors(&vec_one, &scope, 5)?.is_empty());
+    Ok(())
+}

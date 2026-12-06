@@ -1,4 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+use crate::store::is_retrieval_stopword;
 
 const SYNONYM_GROUPS: &[&[&str]] = &[
     &[
@@ -84,6 +86,73 @@ pub fn expand_query_terms(query: &str) -> Option<String> {
     combined.sort();
     combined.extend(extra_terms);
     Some(combined.join(" "))
+}
+
+pub fn content_tokens(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        let lower = raw.to_lowercase();
+        if lower.len() >= 2 && !is_retrieval_stopword(&lower) && seen.insert(lower.clone()) {
+            out.push(lower);
+        }
+    }
+    out
+}
+
+pub fn document_token_set(text: &str) -> HashSet<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .map(str::to_lowercase)
+        .filter(|t| t.len() >= 2)
+        .collect()
+}
+
+pub fn idf_weighted_coverage(
+    query_tokens: &[String],
+    doc_tokens: &HashSet<String>,
+    idf_map: &HashMap<String, f64>,
+) -> f64 {
+    if query_tokens.is_empty() || doc_tokens.is_empty() {
+        return 0.0;
+    }
+    let mut matched_weight = 0.0_f64;
+    let mut total_weight = 0.0_f64;
+    for tok in query_tokens {
+        let w = idf_map.get(tok).copied().unwrap_or(1.0);
+        total_weight += w;
+        if doc_tokens.contains(tok) || has_stem_prefix_match(tok, doc_tokens) {
+            matched_weight += w;
+        }
+    }
+    if total_weight <= f64::EPSILON {
+        0.0
+    } else {
+        matched_weight / total_weight
+    }
+}
+
+fn has_stem_prefix_match(query_tok: &str, doc_tokens: &HashSet<String>) -> bool {
+    if query_tok.len() < 4 {
+        return false;
+    }
+    let stem = strip_simple_suffix(query_tok);
+    if stem.len() < 4 {
+        return false;
+    }
+    doc_tokens
+        .iter()
+        .any(|dt| dt.len() >= stem.len() && dt.starts_with(stem) && dt.len() <= stem.len() + 4)
+}
+
+fn strip_simple_suffix(tok: &str) -> &str {
+    for suffix in ["ing", "ied", "ies", "ed", "es", "ly", "s"] {
+        if let Some(stem) = tok.strip_suffix(suffix) {
+            if stem.len() >= 4 {
+                return stem;
+            }
+        }
+    }
+    tok
 }
 
 pub fn token_coverage_score(query: &str, text: &str) -> f64 {

@@ -4,32 +4,44 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use eling::core::chunking::chunk_event_content;
 use eling::core::domain::{
     sha256_hex, CandidateKind, NewEvent, RecallQuery, ScopeUri, ScoredCandidate, VerificationStatus,
 };
 use eling::core::error::{ElingError, Result};
 #[cfg(feature = "local-onnx")]
 use eling::http::embedder::OnnxEmbedder;
-use eling::http::embedder::{Embedder, NoopEmbedder, OllamaEmbedder, OpenAiEmbedder};
+use eling::http::embedder::{
+    format_embedding_gemma_titled_document, Embedder, NoopEmbedder, OllamaEmbedder, OpenAiEmbedder,
+};
 use eling::retrieval::HybridRetriever;
 use eling::sleep::{ConsolidatorConfig, HeuristicConsolidator, SleepConsolidator};
-use eling::store::MemoryStore;
+use eling::store::{ChunkVectorEntry, MemoryStore};
 
 #[derive(Debug, Parser)]
 #[command(name = "bench_longmemeval", about = "LongMemEval retrieval benchmark")]
 struct Args {
     #[arg(long)]
-    dataset: PathBuf,
+    dataset: Option<PathBuf>,
+
+    #[arg(long, num_args = 1..)]
+    merge_receipts: Vec<PathBuf>,
 
     #[arg(long, default_value_t = 0)]
     limit: usize,
 
     #[arg(long, default_value_t = 0)]
     offset: usize,
+
+    #[arg(long, default_value_t = 0)]
+    shard_index: usize,
+
+    #[arg(long, default_value_t = 1)]
+    shard_count: usize,
 
     #[arg(long, default_value_t = 50)]
     top_k: usize,
@@ -56,10 +68,13 @@ struct Args {
     #[arg(long, default_value_t = 120_000)]
     embed_timeout_ms: u64,
 
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = 16)]
     embed_batch_size: usize,
 
-    #[arg(long, default_value_t = 12_000)]
+    #[arg(long, default_value_t = 14_000)]
+    embed_batch_chars: usize,
+
+    #[arg(long, default_value_t = 3_000)]
     embed_max_chars: usize,
 
     #[arg(long)]
@@ -77,7 +92,7 @@ struct Args {
     #[arg(long)]
     summary_md: Option<PathBuf>,
 
-    #[arg(long, default_value_t = 25)]
+    #[arg(long, default_value_t = 10)]
     progress_every: usize,
 }
 
@@ -114,7 +129,7 @@ struct CaseScores {
     missed_all_50: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CaseReceipt {
     question_id: String,
     question_type: String,
@@ -135,6 +150,24 @@ struct CaseReceipt {
     missed_any_50: bool,
     missed_all_50: bool,
     latency_ms: u128,
+}
+
+impl CaseReceipt {
+    fn to_scores(&self) -> CaseScores {
+        CaseScores {
+            recall_any_5: self.recall_any_5,
+            strict_all_5: self.strict_all_5,
+            coverage_5: self.coverage_5,
+            ndcg_5: self.ndcg_5,
+            recall_any_10: self.recall_any_10,
+            strict_all_10: self.strict_all_10,
+            coverage_10: self.coverage_10,
+            ndcg_10: self.ndcg_10,
+            strict_all_50: self.strict_all_50,
+            missed_any_50: self.missed_any_50,
+            missed_all_50: self.missed_all_50,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -227,7 +260,15 @@ struct BenchSummary {
     embed_cache_misses: usize,
     all_cases: MetricReport,
     answerable_cases: MetricReport,
+    abstention_cases: MetricReport,
     by_question_type: BTreeMap<String, MetricReport>,
+}
+
+struct ChunkEmbedTarget {
+    event_id: String,
+    chunk_index: usize,
+    cache_key: String,
+    text: String,
 }
 
 struct EmbedCache {
@@ -324,15 +365,36 @@ fn main() {
 
 fn run() -> Result<()> {
     let args = Args::parse();
-    let started = Instant::now();
+    if !args.merge_receipts.is_empty() {
+        return run_merge_receipts(&args);
+    }
 
-    let raw_json = fs::read_to_string(&args.dataset)?;
+    let dataset_path = args.dataset.as_ref().ok_or_else(|| {
+        ElingError::InvalidInput("--dataset is required unless --merge-receipts is set".to_string())
+    })?;
+    if args.shard_count == 0 || args.shard_index >= args.shard_count {
+        return Err(ElingError::InvalidInput(format!(
+            "invalid shard configuration: index={} count={}",
+            args.shard_index, args.shard_count
+        )));
+    }
+
+    let started = Instant::now();
+    let raw_json = fs::read_to_string(dataset_path)?;
     let mut cases: Vec<LongMemCase> = serde_json::from_str(&raw_json)?;
     if args.offset > 0 {
         cases = cases.into_iter().skip(args.offset).collect();
     }
     if args.limit > 0 && cases.len() > args.limit {
         cases.truncate(args.limit);
+    }
+    if args.shard_count > 1 {
+        cases = cases
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, _)| idx % args.shard_count == args.shard_index)
+            .map(|(_, case)| case)
+            .collect();
     }
 
     let embedder = build_embedder(&args)?;
@@ -349,11 +411,14 @@ fn run() -> Result<()> {
 
     let mut all_acc = MetricAccumulator::default();
     let mut answerable_acc = MetricAccumulator::default();
+    let mut abstention_acc = MetricAccumulator::default();
     let mut by_type_acc: BTreeMap<String, MetricAccumulator> = BTreeMap::new();
 
     let total = cases.len();
     eprintln!(
-        "Starting LongMemEval retrieval benchmark: cases={total}, provider={}, model={}, sleep={}",
+        "Starting LongMemEval retrieval benchmark: cases={total}, shard={}/{}, provider={}, model={}, sleep={}",
+        args.shard_index,
+        args.shard_count,
         args.embed_provider,
         embedder.model_name(),
         args.sleep
@@ -363,18 +428,14 @@ fn run() -> Result<()> {
         let (receipt, scores) =
             evaluate_case(case, &args, embedder.as_ref(), use_embeddings, &mut cache)?;
 
-        if receipt.gold_session_count > 0 {
-            all_acc.add(scores);
-            if !receipt.is_abstention {
-                answerable_acc.add(scores);
-            }
-            let type_key = if receipt.is_abstention {
-                "abstention".to_string()
-            } else {
-                receipt.question_type.clone()
-            };
-            by_type_acc.entry(type_key).or_default().add(scores);
-        }
+        accumulate_receipt(
+            &receipt,
+            scores,
+            &mut all_acc,
+            &mut answerable_acc,
+            &mut abstention_acc,
+            &mut by_type_acc,
+        );
 
         if let Some(ref mut writer) = receipt_writer {
             writeln!(writer, "{}", serde_json::to_string(&receipt)?)?;
@@ -384,11 +445,13 @@ fn run() -> Result<()> {
         if args.progress_every > 0 && (done % args.progress_every == 0 || done == total) {
             let interim = all_acc.finalize();
             eprintln!(
-                "[{done}/{total}] any@5={:.1}% strict@5={:.1}% strict@10={:.1}% ndcg@5={:.3} \
-                 cache_hit={}/{} elapsed={:.1}s",
+                "[shard {}/{} {done}/{total}] cov@5={:.1}% any@5={:.1}% strict@5={:.1}% cov@10={:.1}% ndcg@5={:.3} cache_hit={}/{} elapsed={:.1}s",
+                args.shard_index,
+                args.shard_count,
+                interim.coverage_5 * 100.0,
                 interim.recall_any_5 * 100.0,
                 interim.strict_all_5 * 100.0,
-                interim.strict_all_10 * 100.0,
+                interim.coverage_10 * 100.0,
                 interim.ndcg_5,
                 cache.hits,
                 cache.hits + cache.misses,
@@ -401,15 +464,10 @@ fn run() -> Result<()> {
         writer.flush()?;
     }
 
-    let by_question_type: BTreeMap<String, MetricReport> = by_type_acc
-        .into_iter()
-        .map(|(k, v)| (k, v.finalize()))
-        .collect();
-
     let summary = BenchSummary {
         benchmark: "LongMemEval".to_string(),
         evaluation_type: "retrieval_only".to_string(),
-        dataset: args.dataset.display().to_string(),
+        dataset: dataset_path.display().to_string(),
         embed_provider: args.embed_provider.clone(),
         embed_model: embedder.model_name().to_string(),
         embed_dims: args.embed_dims,
@@ -421,21 +479,135 @@ fn run() -> Result<()> {
         embed_cache_misses: cache.misses,
         all_cases: all_acc.finalize(),
         answerable_cases: answerable_acc.finalize(),
-        by_question_type,
+        abstention_cases: abstention_acc.finalize(),
+        by_question_type: finalize_by_type(by_type_acc),
     };
 
-    let markdown = render_markdown_summary(&summary);
+    write_summary_outputs(&args, &summary)
+}
+
+fn run_merge_receipts(args: &Args) -> Result<()> {
+    let mut receipts: Vec<CaseReceipt> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut total_latency_ms: u128 = 0;
+
+    for path in &args.merge_receipts {
+        let file = File::open(path)?;
+        let reader = BufReader::new(file);
+        for line in reader.lines() {
+            let trimmed = line?;
+            if trimmed.trim().is_empty() {
+                continue;
+            }
+            let receipt: CaseReceipt = serde_json::from_str(&trimmed)?;
+            if seen_ids.insert(receipt.question_id.clone()) {
+                total_latency_ms += receipt.latency_ms;
+                receipts.push(receipt);
+            }
+        }
+    }
+
+    let mut all_acc = MetricAccumulator::default();
+    let mut answerable_acc = MetricAccumulator::default();
+    let mut abstention_acc = MetricAccumulator::default();
+    let mut by_type_acc: BTreeMap<String, MetricAccumulator> = BTreeMap::new();
+
+    let mut writer = match args.receipts_out {
+        Some(ref path) => {
+            ensure_parent_dir(path)?;
+            Some(BufWriter::new(File::create(path)?))
+        }
+        None => None,
+    };
+
+    for receipt in &receipts {
+        accumulate_receipt(
+            receipt,
+            receipt.to_scores(),
+            &mut all_acc,
+            &mut answerable_acc,
+            &mut abstention_acc,
+            &mut by_type_acc,
+        );
+        if let Some(ref mut w) = writer {
+            writeln!(w, "{}", serde_json::to_string(receipt)?)?;
+        }
+    }
+    if let Some(ref mut w) = writer {
+        w.flush()?;
+    }
+
+    let model_name = if args.embed_provider == "none" {
+        "none".to_string()
+    } else {
+        args.embed_model.clone()
+    };
+
+    let summary = BenchSummary {
+        benchmark: "LongMemEval".to_string(),
+        evaluation_type: "retrieval_only".to_string(),
+        dataset: args
+            .dataset
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "longmemeval_s_cleaned.json".to_string()),
+        embed_provider: args.embed_provider.clone(),
+        embed_model: model_name,
+        embed_dims: args.embed_dims,
+        sleep_enabled: args.sleep,
+        top_k: args.top_k,
+        total_cases: receipts.len(),
+        elapsed_secs: (total_latency_ms as f64) / 1000.0,
+        embed_cache_hits: 0,
+        embed_cache_misses: 0,
+        all_cases: all_acc.finalize(),
+        answerable_cases: answerable_acc.finalize(),
+        abstention_cases: abstention_acc.finalize(),
+        by_question_type: finalize_by_type(by_type_acc),
+    };
+
+    write_summary_outputs(args, &summary)
+}
+
+fn accumulate_receipt(
+    receipt: &CaseReceipt,
+    scores: CaseScores,
+    all_acc: &mut MetricAccumulator,
+    answerable_acc: &mut MetricAccumulator,
+    abstention_acc: &mut MetricAccumulator,
+    by_type_acc: &mut BTreeMap<String, MetricAccumulator>,
+) {
+    if receipt.gold_session_count == 0 {
+        return;
+    }
+    all_acc.add(scores);
+    if receipt.is_abstention {
+        abstention_acc.add(scores);
+    } else {
+        answerable_acc.add(scores);
+        by_type_acc
+            .entry(receipt.question_type.clone())
+            .or_default()
+            .add(scores);
+    }
+}
+
+fn finalize_by_type(acc: BTreeMap<String, MetricAccumulator>) -> BTreeMap<String, MetricReport> {
+    acc.into_iter().map(|(k, v)| (k, v.finalize())).collect()
+}
+
+fn write_summary_outputs(args: &Args, summary: &BenchSummary) -> Result<()> {
+    let markdown = render_markdown_summary(summary);
     println!("{markdown}");
 
     if let Some(ref path) = args.summary_json {
         ensure_parent_dir(path)?;
-        fs::write(path, serde_json::to_string_pretty(&summary)?)?;
+        fs::write(path, serde_json::to_string_pretty(summary)?)?;
     }
     if let Some(ref path) = args.summary_md {
         ensure_parent_dir(path)?;
         fs::write(path, &markdown)?;
     }
-
     Ok(())
 }
 
@@ -487,8 +659,9 @@ fn evaluate_case(
     let scope = ScopeUri::default_personal("longmemeval");
 
     let mut event_to_session: HashMap<String, String> = HashMap::new();
-    let mut embed_targets: Vec<(String, String, String)> = Vec::new();
+    let mut chunk_targets: Vec<ChunkEmbedTarget> = Vec::new();
     let dims_tag = format_dims_tag(args.embed_dims);
+    let is_gemma = embedder.model_name().to_lowercase().contains("gemma");
 
     for (idx, turns) in case.haystack_sessions.iter().enumerate() {
         let session_id = match case.haystack_session_ids.get(idx) {
@@ -506,21 +679,35 @@ fn evaluate_case(
             scope_uri: scope.clone(),
             author_id: "session".to_string(),
             content_raw: content.clone(),
-            occurred_at: date_iso,
+            occurred_at: date_iso.clone(),
             verification_status: VerificationStatus::Unverified,
             idempotency_key: None,
         })?;
         event_to_session.insert(evt.id.clone(), session_id);
+
         if use_embeddings {
-            let truncated = truncate_utf8(&content, args.embed_max_chars).to_string();
-            let hash = sha256_hex(&truncated);
-            let cache_key = format!("{}:{dims_tag}:{hash}", embedder.model_name());
-            embed_targets.push((evt.id, cache_key, truncated));
+            let chunks = chunk_event_content(&content, date_iso.as_deref());
+            for chunk in chunks {
+                let body = truncate_utf8(&chunk.text, args.embed_max_chars);
+                let payload = if is_gemma {
+                    format_embedding_gemma_titled_document(&chunk.title, body)
+                } else {
+                    format!("{}\n{}", chunk.title, body)
+                };
+                let hash = sha256_hex(&payload);
+                let cache_key = format!("v2c:{}:{dims_tag}:{hash}", embedder.model_name());
+                chunk_targets.push(ChunkEmbedTarget {
+                    event_id: evt.id.clone(),
+                    chunk_index: chunk.chunk_index,
+                    cache_key,
+                    text: payload,
+                });
+            }
         }
     }
 
     if use_embeddings {
-        populate_session_embeddings(&store, &scope, embedder, cache, &embed_targets, args)?;
+        populate_chunk_embeddings(&store, &scope, embedder, cache, &chunk_targets, args)?;
     }
 
     if args.sleep {
@@ -578,26 +765,26 @@ fn evaluate_case(
     Ok((receipt, scores))
 }
 
-fn populate_session_embeddings(
+fn populate_chunk_embeddings(
     store: &MemoryStore,
     scope: &ScopeUri,
     embedder: &dyn Embedder,
     cache: &mut EmbedCache,
-    targets: &[(String, String, String)],
+    targets: &[ChunkEmbedTarget],
     args: &Args,
 ) -> Result<()> {
     let mut resolved: HashMap<String, Vec<f32>> = HashMap::new();
     let mut missing: Vec<(String, String)> = Vec::new();
     let mut queued_keys: HashSet<String> = HashSet::new();
 
-    for (_, cache_key, text) in targets {
-        if resolved.contains_key(cache_key) {
+    for target in targets {
+        if resolved.contains_key(&target.cache_key) {
             continue;
         }
-        if let Some(vec) = cache.get(cache_key)? {
-            resolved.insert(cache_key.clone(), vec);
-        } else if queued_keys.insert(cache_key.clone()) {
-            missing.push((cache_key.clone(), text.clone()));
+        if let Some(vec) = cache.get(&target.cache_key)? {
+            resolved.insert(target.cache_key.clone(), vec);
+        } else if queued_keys.insert(target.cache_key.clone()) {
+            missing.push((target.cache_key.clone(), target.text.clone()));
         }
     }
 
@@ -605,7 +792,7 @@ fn populate_session_embeddings(
 
     let mut new_entries: Vec<(String, Vec<f32>)> = Vec::new();
     let effective_batch = args.embed_batch_size.max(1);
-    let char_budget = args.embed_max_chars.max(2_000);
+    let char_budget = args.embed_batch_chars.max(2_000);
     let mut cursor = 0;
 
     while cursor < missing.len() {
@@ -635,17 +822,21 @@ fn populate_session_embeddings(
 
     cache.insert_batch(&new_entries)?;
 
-    for (evt_id, cache_key, _) in targets {
-        if let Some(vec) = resolved.get(cache_key) {
-            store.upsert_vector(
-                evt_id,
-                CandidateKind::RawEvent,
-                scope,
-                embedder.model_name(),
-                vec,
-            )?;
+    let model_name = embedder.model_name();
+    let mut batch_entries: Vec<ChunkVectorEntry<'_>> = Vec::with_capacity(targets.len());
+    for target in targets {
+        if let Some(vec) = resolved.get(&target.cache_key) {
+            batch_entries.push(ChunkVectorEntry {
+                record_id: &target.event_id,
+                chunk_index: target.chunk_index,
+                record_kind: CandidateKind::RawEvent,
+                scope_uri: scope,
+                model_name,
+                vector: vec.as_slice(),
+            });
         }
     }
+    store.upsert_chunk_vectors_batch(&batch_entries)?;
     Ok(())
 }
 
@@ -661,7 +852,7 @@ fn embed_texts_resilient(
         Err(first_err) => {
             if texts.len() == 1 {
                 let single = &texts[0];
-                let fallback_chars = (single.chars().count() / 2).max(1_000);
+                let fallback_chars = (single.chars().count() / 2).max(800);
                 let shorter = truncate_utf8(single, fallback_chars).to_string();
                 if shorter.len() < single.len() {
                     return embedder.embed_documents(&[shorter]);
@@ -881,7 +1072,6 @@ fn render_markdown_summary(summary: &BenchSummary) -> String {
     let model = &summary.embed_model;
     let sleep = summary.sleep_enabled;
     let top_k = summary.top_k;
-    let total_lookups = summary.embed_cache_hits + summary.embed_cache_misses;
 
     let _ = writeln!(
         &mut out,
@@ -890,47 +1080,79 @@ fn render_markdown_summary(summary: &BenchSummary) -> String {
     let _ = writeln!(&mut out);
     let _ = writeln!(
         &mut out,
-        "- **Evaluation Type**: Retrieval-only (no Reader LLM, no E2E QA)"
+        "- **Evaluation Type**: Retrieval-only, deterministic zero-LLM"
     );
     let _ = writeln!(
         &mut out,
         "- **Config**: `provider={prov}`, `model={model}`, `dims={dims_str}`, `sleep={sleep}`, \
-         `top_k={top_k}`"
+         `top_k={top_k}`, `N={}`",
+        summary.total_cases
     );
     let _ = writeln!(
         &mut out,
-        "- **Runtime**: `{:.1}s` across `{}` cases (embed cache hits: `{}/{}`)",
-        summary.elapsed_secs, summary.total_cases, summary.embed_cache_hits, total_lookups
+        "- **Strict-family headline (full {})**: `recall_all@5 = {:.3}`, `coverage@5 = {:.3}`, \
+         `recall_all@10 = {:.3}`, `any@5 = {:.3}`, `NDCG@5 = {:.3}`, `misses@50 = {}`",
+        summary.all_cases.count,
+        summary.all_cases.strict_all_5,
+        summary.all_cases.coverage_5,
+        summary.all_cases.strict_all_10,
+        summary.all_cases.recall_any_5,
+        summary.all_cases.ndcg_5,
+        summary.all_cases.misses_at_50
     );
     let _ = writeln!(&mut out);
     let _ = writeln!(
         &mut out,
-        "| Split | N | recall_any@5 | strict_all@5 | coverage@5 | NDCG@5 | strict_all@10 | \
-         misses@50 |"
+        "| Question type | n | R@5 (cov@5) | R@10 (cov@10) | any@5 | any@10 | NDCG@5 | \
+         all@5 | all@10 | misses@50 |"
     );
-    let _ = writeln!(&mut out, "|---|---:|---:|---:|---:|---:|---:|---:|");
-    write_metric_row(&mut out, "**All (incl. `_abs`)**", &summary.all_cases);
+    let _ = writeln!(
+        &mut out,
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    );
+
+    let ordered_types = [
+        "knowledge-update",
+        "single-session-assistant",
+        "single-session-user",
+        "single-session-preference",
+        "temporal-reasoning",
+        "multi-session",
+    ];
+    for qtype in ordered_types {
+        if let Some(report) = summary.by_question_type.get(qtype) {
+            write_metric_row(&mut out, qtype, report);
+        }
+    }
+    for (qtype, report) in &summary.by_question_type {
+        if !ordered_types.contains(&qtype.as_str()) {
+            write_metric_row(&mut out, qtype, report);
+        }
+    }
     write_metric_row(
         &mut out,
-        "**Answerable (excl. `_abs`)**",
+        "**Overall (non-abstention)**",
         &summary.answerable_cases,
     );
-    for (qtype, report) in &summary.by_question_type {
-        write_metric_row(&mut out, qtype, report);
+    if summary.abstention_cases.count > 0 {
+        write_metric_row(&mut out, "**Abstention**", &summary.abstention_cases);
     }
+    write_metric_row(&mut out, "**Overall (full)**", &summary.all_cases);
     out
 }
 
 fn write_metric_row(out: &mut String, label: &str, r: &MetricReport) {
     let _ = writeln!(
         out,
-        "| {label} | {} | {:.1}% | {:.1}% | {:.1}% | {:.3} | {:.1}% | {} |",
+        "| {label} | {} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {} |",
         r.count,
-        r.recall_any_5 * 100.0,
-        r.strict_all_5 * 100.0,
-        r.coverage_5 * 100.0,
+        r.coverage_5,
+        r.coverage_10,
+        r.recall_any_5,
+        r.recall_any_10,
         r.ndcg_5,
-        r.strict_all_10 * 100.0,
+        r.strict_all_5,
+        r.strict_all_10,
         r.misses_at_50
     );
 }

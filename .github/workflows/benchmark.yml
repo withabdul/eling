@@ -15,8 +15,12 @@ on:
         description: Number of LongMemEval-S questions (500 = full)
         type: string
         default: "500"
+      shards:
+        description: Parallel shards for hybrid EmbeddingGemma-2 (1-10)
+        type: string
+        default: "10"
       hf_model:
-        description: HuggingFace GGUF model spec for llama-server
+        description: HuggingFace GGUF model spec for llama-server (270M text via --no-mmproj)
         type: string
         default: unsloth/embeddinggemma-2-GGUF:UD-Q4_K_XL
       embed_dims:
@@ -39,65 +43,35 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  longmemeval:
-    name: LongMemEval-S Retrieval (${{ inputs.mode }}, N=${{ inputs.limit }})
+  prepare:
+    name: Build Runner & Resolve Assets
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 30
+    outputs:
+      shards_json: ${{ steps.plan.outputs.shards_json }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      llama_tag: ${{ steps.llama-release.outputs.tag }}
+      llama_url: ${{ steps.llama-release.outputs.url }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: benchmark-release
-
-      - name: Build benchmark runner
-        run: cargo build --release --example bench_longmemeval
-
-      - name: Cache LongMemEval-S dataset
-        uses: actions/cache@v4
-        with:
-          path: .bench-cache/datasets
-          key: longmemeval-s-cleaned-v1
-
-      - name: Download LongMemEval-S dataset if missing
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p .bench-cache/datasets bench-results
-          DATASET=".bench-cache/datasets/longmemeval_s_cleaned.json"
-          if [ ! -s "$DATASET" ]; then
-            curl -fsSL --retry 3 --retry-delay 5 \
-              "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json" \
-              -o "$DATASET.tmp"
-            jq -e 'type == "array" and length > 0' "$DATASET.tmp" >/dev/null
-            mv "$DATASET.tmp" "$DATASET"
-          fi
-          echo "Dataset cases: $(jq 'length' "$DATASET")"
-
-      - name: Run FTS5-only retrieval baseline
-        if: inputs.mode == 'fts-only' || inputs.mode == 'both'
+      - name: Compute shard matrix
+        id: plan
         shell: bash
         env:
-          BENCH_LIMIT: ${{ inputs.limit }}
-          BENCH_SLEEP: ${{ inputs.run_sleep }}
+          RAW_SHARDS: ${{ inputs.shards }}
+          RAW_LIMIT: ${{ inputs.limit }}
         run: |
           set -euo pipefail
-          EXTRA_ARGS=()
-          if [ "$BENCH_SLEEP" = "true" ]; then
-            EXTRA_ARGS+=(--sleep)
-          fi
-          ./target/release/examples/bench_longmemeval \
-            --dataset .bench-cache/datasets/longmemeval_s_cleaned.json \
-            --limit "$BENCH_LIMIT" \
-            --embed-provider none \
-            --receipts-out bench-results/fts-only-receipts.jsonl \
-            --summary-json bench-results/fts-only-summary.json \
-            --summary-md bench-results/fts-only-summary.md \
-            "${EXTRA_ARGS[@]}"
+          SHARDS=$((RAW_SHARDS))
+          LIMIT=$((RAW_LIMIT))
+          if [ "$SHARDS" -lt 1 ]; then SHARDS=1; fi
+          if [ "$SHARDS" -gt 10 ]; then SHARDS=10; fi
+          if [ "$LIMIT" -gt 0 ] && [ "$SHARDS" -gt "$LIMIT" ]; then SHARDS=$LIMIT; fi
+          SHARDS_JSON=$(seq 0 $((SHARDS - 1)) | jq -s '.')
+          echo "shard_count=$SHARDS" >> "$GITHUB_OUTPUT"
+          echo "shards_json=$SHARDS_JSON" >> "$GITHUB_OUTPUT"
+          echo "Planned shards: $SHARDS ($SHARDS_JSON)"
 
       - name: Resolve latest llama.cpp Linux x64 release
         id: llama-release
@@ -124,18 +98,130 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "url=$URL" >> "$GITHUB_OUTPUT"
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: benchmark-release
+
+      - name: Build benchmark runner
+        run: cargo build --release --example bench_longmemeval
+
+      - name: Upload benchmark runner binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-binary-${{ github.run_id }}
+          path: target/release/examples/bench_longmemeval
+          retention-days: 1
+
+  fts-only:
+    name: FTS5-Only Retrieval (N=${{ inputs.limit }})
+    needs: prepare
+    if: inputs.mode == 'fts-only' || inputs.mode == 'both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download benchmark runner binary
+        uses: actions/download-artifact@v4
+        with:
+          name: bench-binary-${{ github.run_id }}
+          path: bin
+
+      - name: Cache LongMemEval-S dataset
+        uses: actions/cache@v4
+        with:
+          path: .bench-cache/datasets
+          key: longmemeval-s-cleaned-v1
+
+      - name: Download LongMemEval-S dataset if missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .bench-cache/datasets bench-results
+          DATASET=".bench-cache/datasets/longmemeval_s_cleaned.json"
+          if [ ! -s "$DATASET" ]; then
+            curl -fsSL --retry 3 --retry-delay 5 \
+              "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json" \
+              -o "$DATASET.tmp"
+            jq -e 'type == "array" and length > 0' "$DATASET.tmp" >/dev/null
+            mv "$DATASET.tmp" "$DATASET"
+          fi
+
+      - name: Run FTS5-only retrieval
+        shell: bash
+        env:
+          BENCH_LIMIT: ${{ inputs.limit }}
+          BENCH_SLEEP: ${{ inputs.run_sleep }}
+        run: |
+          set -euo pipefail
+          chmod +x bin/bench_longmemeval
+          EXTRA_ARGS=()
+          if [ "$BENCH_SLEEP" = "true" ]; then
+            EXTRA_ARGS+=(--sleep)
+          fi
+          ./bin/bench_longmemeval \
+            --dataset .bench-cache/datasets/longmemeval_s_cleaned.json \
+            --limit "$BENCH_LIMIT" \
+            --embed-provider none \
+            --receipts-out bench-results/fts-only-receipts.jsonl \
+            --summary-json bench-results/fts-only-summary.json \
+            --summary-md bench-results/fts-only-summary.md \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload FTS5-only results
+        uses: actions/upload-artifact@v4
+        with:
+          name: fts-only-results-${{ github.run_id }}
+          path: bench-results/
+          retention-days: 1
+
+  hybrid-shard:
+    name: Hybrid EmbeddingGemma-2 Shard ${{ matrix.shard }}/${{ needs.prepare.outputs.shard_count }}
+    needs: prepare
+    if: inputs.mode == 'hybrid' || inputs.mode == 'both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.prepare.outputs.shards_json) }}
+    steps:
+      - name: Download benchmark runner binary
+        uses: actions/download-artifact@v4
+        with:
+          name: bench-binary-${{ github.run_id }}
+          path: bin
+
+      - name: Cache LongMemEval-S dataset
+        uses: actions/cache@v4
+        with:
+          path: .bench-cache/datasets
+          key: longmemeval-s-cleaned-v1
+
+      - name: Download LongMemEval-S dataset if missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .bench-cache/datasets shard-out
+          DATASET=".bench-cache/datasets/longmemeval_s_cleaned.json"
+          if [ ! -s "$DATASET" ]; then
+            curl -fsSL --retry 3 --retry-delay 5 \
+              "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json" \
+              -o "$DATASET.tmp"
+            jq -e 'type == "array" and length > 0' "$DATASET.tmp" >/dev/null
+            mv "$DATASET.tmp" "$DATASET"
+          fi
+
       - name: Cache llama.cpp binaries
-        if: inputs.mode == 'hybrid' || inputs.mode == 'both'
         uses: actions/cache@v4
         with:
           path: .bench-cache/llama-cpp
-          key: llama-cpp-ubuntu-x64-${{ steps.llama-release.outputs.tag }}
+          key: llama-cpp-ubuntu-x64-${{ needs.prepare.outputs.llama_tag }}
 
       - name: Install llama.cpp if missing
-        if: inputs.mode == 'hybrid' || inputs.mode == 'both'
         shell: bash
         env:
-          LLAMA_URL: ${{ steps.llama-release.outputs.url }}
+          LLAMA_URL: ${{ needs.prepare.outputs.llama_url }}
         run: |
           set -euo pipefail
           mkdir -p .bench-cache/llama-cpp
@@ -144,35 +230,34 @@ jobs:
             tar -xzf /tmp/llama-cpp.tar.gz -C .bench-cache/llama-cpp
             rm -f /tmp/llama-cpp.tar.gz
           fi
-          find .bench-cache/llama-cpp -name llama-server -type f
 
       - name: Cache EmbeddingGemma-2 GGUF model
-        if: inputs.mode == 'hybrid' || inputs.mode == 'both'
         uses: actions/cache@v4
         with:
           path: ~/.cache/llama.cpp
           key: llama-hf-${{ inputs.hf_model }}
 
-      - name: Cache computed session embeddings
-        if: inputs.mode == 'hybrid' || inputs.mode == 'both'
+      - name: Cache computed chunk embeddings for shard
         uses: actions/cache@v4
         with:
           path: .bench-cache/embed-cache
-          key: embed-cache-${{ inputs.hf_model }}-${{ inputs.embed_dims || 'full' }}-n${{ inputs.limit }}-v1
+          key: embed-cache-v2c-${{ inputs.hf_model }}-${{ inputs.embed_dims || 'full' }}-n${{ inputs.limit }}-s${{ needs.prepare.outputs.shard_count }}-i${{ matrix.shard }}
           restore-keys: |
-            embed-cache-${{ inputs.hf_model }}-${{ inputs.embed_dims || 'full' }}-
+            embed-cache-v2c-${{ inputs.hf_model }}-${{ inputs.embed_dims || 'full' }}-
 
-      - name: Run Hybrid retrieval benchmark with EmbeddingGemma-2
-        if: inputs.mode == 'hybrid' || inputs.mode == 'both'
+      - name: Run Hybrid EmbeddingGemma-2 shard
         shell: bash
         env:
           BENCH_LIMIT: ${{ inputs.limit }}
+          BENCH_SHARD_INDEX: ${{ matrix.shard }}
+          BENCH_SHARD_COUNT: ${{ needs.prepare.outputs.shard_count }}
           BENCH_HF_MODEL: ${{ inputs.hf_model }}
           BENCH_EMBED_DIMS: ${{ inputs.embed_dims }}
           BENCH_SLEEP: ${{ inputs.run_sleep }}
         run: |
           set -euo pipefail
-          mkdir -p .bench-cache/embed-cache bench-results
+          chmod +x bin/bench_longmemeval
+          mkdir -p .bench-cache/embed-cache shard-out
           LLAMA_SERVER=$(find .bench-cache/llama-cpp -name llama-server -type f | head -n 1)
           if [ -z "$LLAMA_SERVER" ]; then
             echo "llama-server binary not found"
@@ -191,7 +276,7 @@ jobs:
             -b 8192 \
             -ub 8192 \
             -t "$(nproc)" \
-            > bench-results/llama-server.log 2>&1 &
+            > shard-out/llama-server.log 2>&1 &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' EXIT
 
@@ -199,7 +284,7 @@ jobs:
           for i in $(seq 1 300); do
             if ! kill -0 "$SERVER_PID" 2>/dev/null; then
               echo "llama-server exited unexpectedly:"
-              tail -n 80 bench-results/llama-server.log || true
+              tail -n 80 shard-out/llama-server.log || true
               exit 1
             fi
             if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
@@ -210,15 +295,9 @@ jobs:
           done
           if [ "$READY" -ne 1 ]; then
             echo "Timed out waiting for llama-server /health:"
-            tail -n 80 bench-results/llama-server.log || true
+            tail -n 80 shard-out/llama-server.log || true
             exit 1
           fi
-
-          SMOKE_DIMS=$(curl -fsS http://127.0.0.1:8080/v1/embeddings \
-            -H "Content-Type: application/json" \
-            -d '{"model":"embeddinggemma-2","input":["task: search result | query: hello"]}' \
-            | jq '.data[0].embedding | length')
-          echo "EmbeddingGemma-2 ready (vector dims: $SMOKE_DIMS)"
 
           EXTRA_ARGS=()
           if [ -n "$BENCH_EMBED_DIMS" ]; then
@@ -228,29 +307,112 @@ jobs:
             EXTRA_ARGS+=(--sleep)
           fi
 
-          ./target/release/examples/bench_longmemeval \
+          ./bin/bench_longmemeval \
             --dataset .bench-cache/datasets/longmemeval_s_cleaned.json \
             --limit "$BENCH_LIMIT" \
+            --shard-index "$BENCH_SHARD_INDEX" \
+            --shard-count "$BENCH_SHARD_COUNT" \
             --embed-provider openai-compatible \
             --embed-url http://127.0.0.1:8080/v1 \
             --embed-model embeddinggemma-2 \
             --embed-cache .bench-cache/embed-cache/embeddings.sqlite \
+            --receipts-out "shard-out/hybrid-shard-${BENCH_SHARD_INDEX}.jsonl" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload shard receipts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hybrid-shard-${{ matrix.shard }}-${{ github.run_id }}
+          path: shard-out/hybrid-shard-${{ matrix.shard }}.jsonl
+          retention-days: 1
+
+  report:
+    name: Merge Shards & Publish Results
+    needs: [prepare, fts-only, hybrid-shard]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify required benchmark jobs succeeded
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          FTS_RES: ${{ needs.fts-only.result }}
+          HYBRID_RES: ${{ needs.hybrid-shard.result }}
+        run: |
+          set -euo pipefail
+          if { [ "$MODE" = "fts-only" ] || [ "$MODE" = "both" ]; } && [ "$FTS_RES" != "success" ]; then
+            echo "fts-only job did not succeed (result=$FTS_RES)"
+            exit 1
+          fi
+          if { [ "$MODE" = "hybrid" ] || [ "$MODE" = "both" ]; } && [ "$HYBRID_RES" != "success" ]; then
+            echo "hybrid-shard job did not succeed (result=$HYBRID_RES)"
+            exit 1
+          fi
+
+      - name: Download benchmark runner binary
+        uses: actions/download-artifact@v4
+        with:
+          name: bench-binary-${{ github.run_id }}
+          path: bin
+
+      - name: Download FTS5-only results
+        if: inputs.mode == 'fts-only' || inputs.mode == 'both'
+        uses: actions/download-artifact@v4
+        with:
+          name: fts-only-results-${{ github.run_id }}
+          path: bench-results
+
+      - name: Download hybrid shard receipts
+        if: inputs.mode == 'hybrid' || inputs.mode == 'both'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: hybrid-shard-*-${{ github.run_id }}
+          path: shard-receipts
+          merge-multiple: true
+
+      - name: Merge hybrid shard receipts
+        if: inputs.mode == 'hybrid' || inputs.mode == 'both'
+        shell: bash
+        env:
+          BENCH_EMBED_DIMS: ${{ inputs.embed_dims }}
+          BENCH_SLEEP: ${{ inputs.run_sleep }}
+        run: |
+          set -euo pipefail
+          chmod +x bin/bench_longmemeval
+          mkdir -p bench-results
+          EXTRA_ARGS=()
+          if [ -n "$BENCH_EMBED_DIMS" ]; then
+            EXTRA_ARGS+=(--embed-dims "$BENCH_EMBED_DIMS")
+          fi
+          if [ "$BENCH_SLEEP" = "true" ]; then
+            EXTRA_ARGS+=(--sleep)
+          fi
+          ./bin/bench_longmemeval \
+            --merge-receipts shard-receipts/hybrid-shard-*.jsonl \
+            --embed-provider openai-compatible \
+            --embed-model embeddinggemma-2 \
             --receipts-out bench-results/hybrid-receipts.jsonl \
             --summary-json bench-results/hybrid-summary.json \
             --summary-md bench-results/hybrid-summary.md \
             "${EXTRA_ARGS[@]}"
 
       - name: Build combined report and GitHub Step Summary
-        if: always()
         shell: bash
         env:
           BENCH_MODE: ${{ inputs.mode }}
           BENCH_LIMIT: ${{ inputs.limit }}
+          BENCH_SHARDS: ${{ needs.prepare.outputs.shard_count }}
           BENCH_HF_MODEL: ${{ inputs.hf_model }}
           BENCH_EMBED_DIMS: ${{ inputs.embed_dims }}
           BENCH_SLEEP: ${{ inputs.run_sleep }}
         run: |
           set -euo pipefail
+          mkdir -p bench-results
           REPORT="bench-results/RESULTS.md"
           {
             echo "# LongMemEval-S Retrieval Benchmark Results"
@@ -258,18 +420,18 @@ jobs:
             echo "- **Date (UTC)**: \`$(date -u +"%Y-%m-%dT%H:%M:%SZ")\`"
             echo "- **Commit**: \`${GITHUB_SHA}\`"
             echo "- **Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "- **Inputs**: \`mode=${BENCH_MODE}\`, \`limit=${BENCH_LIMIT}\`, \`hf_model=${BENCH_HF_MODEL}\`, \`embed_dims=${BENCH_EMBED_DIMS:-full}\`, \`run_sleep=${BENCH_SLEEP}\`"
+            echo "- **Inputs**: \`mode=${BENCH_MODE}\`, \`limit=${BENCH_LIMIT}\`, \`shards=${BENCH_SHARDS}\`, \`hf_model=${BENCH_HF_MODEL}\`, \`embed_dims=${BENCH_EMBED_DIMS:-full}\`, \`run_sleep=${BENCH_SLEEP}\`"
             echo ""
           } > "$REPORT"
 
           if [ -f bench-results/fts-only-summary.json ] && [ -f bench-results/hybrid-summary.json ]; then
             {
-              echo "## Ablation: FTS5-only vs Hybrid (EmbeddingGemma-2)"
+              echo "## Ablation: FTS5-only vs Hybrid (EmbeddingGemma-2 270M Text)"
               echo ""
-              echo "| Config | recall_any@5 (all) | strict_all@5 (all) | coverage@5 (all) | NDCG@5 (all) | strict_all@10 (all) | misses@50 |"
-              echo "|---|---:|---:|---:|---:|---:|---:|"
-              jq -r '"| FTS5-only | \(.all_cases.recall_any_5 * 100 | .*10 | round / 10)% | \(.all_cases.strict_all_5 * 100 | .*10 | round / 10)% | \(.all_cases.coverage_5 * 100 | .*10 | round / 10)% | \(.all_cases.ndcg_5 * 1000 | round / 1000) | \(.all_cases.strict_all_10 * 100 | .*10 | round / 10)% | \(.all_cases.misses_at_50) |"' bench-results/fts-only-summary.json
-              jq -r '"| Hybrid (`\(.embed_model)`) | \(.all_cases.recall_any_5 * 100 | .*10 | round / 10)% | \(.all_cases.strict_all_5 * 100 | .*10 | round / 10)% | \(.all_cases.coverage_5 * 100 | .*10 | round / 10)% | \(.all_cases.ndcg_5 * 1000 | round / 1000) | \(.all_cases.strict_all_10 * 100 | .*10 | round / 10)% | \(.all_cases.misses_at_50) |"' bench-results/hybrid-summary.json
+              echo "| Config | R@5 (cov@5) | R@10 (cov@10) | any@5 | any@10 | NDCG@5 | all@5 | all@10 | misses@50 |"
+              echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|"
+              jq -r '"| FTS5-only | \(.all_cases.coverage_5 * 1000 | round / 1000) | \(.all_cases.coverage_10 * 1000 | round / 1000) | \(.all_cases.recall_any_5 * 1000 | round / 1000) | \(.all_cases.recall_any_10 * 1000 | round / 1000) | \(.all_cases.ndcg_5 * 1000 | round / 1000) | \(.all_cases.strict_all_5 * 1000 | round / 1000) | \(.all_cases.strict_all_10 * 1000 | round / 1000) | \(.all_cases.misses_at_50) |"' bench-results/fts-only-summary.json
+              jq -r '"| Hybrid (`\(.embed_model)`) | \(.all_cases.coverage_5 * 1000 | round / 1000) | \(.all_cases.coverage_10 * 1000 | round / 1000) | \(.all_cases.recall_any_5 * 1000 | round / 1000) | \(.all_cases.recall_any_10 * 1000 | round / 1000) | \(.all_cases.ndcg_5 * 1000 | round / 1000) | \(.all_cases.strict_all_5 * 1000 | round / 1000) | \(.all_cases.strict_all_10 * 1000 | round / 1000) | \(.all_cases.misses_at_50) |"' bench-results/hybrid-summary.json
               echo ""
             } >> "$REPORT"
           fi
@@ -284,7 +446,7 @@ jobs:
           cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Commit benchmark results to docs/benchmarks/longmemeval
-        if: success() && inputs.save_to_docs
+        if: inputs.save_to_docs
         shell: bash
         env:
           BENCH_MODE: ${{ inputs.mode }}

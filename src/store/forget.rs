@@ -174,8 +174,16 @@ fn purge_record_artifacts(
         "DELETE FROM fts_memories WHERE record_id = ?1",
         params![record_id],
     )?;
+    tx.execute(
+        "DELETE FROM fts_chunks WHERE record_id = ?1",
+        params![record_id],
+    )?;
     report.deleted_vectors += tx.execute(
         "DELETE FROM memory_vectors WHERE record_id = ?1",
+        params![record_id],
+    )?;
+    report.deleted_vectors += tx.execute(
+        "DELETE FROM memory_chunk_vectors WHERE record_id = ?1",
         params![record_id],
     )?;
     report.deleted_links += tx.execute(

@@ -1,6 +1,7 @@
 use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
+use crate::core::chunking::{chunk_event_content, format_fts_date_tokens};
 use crate::core::domain::{
     estimate_tokens, now_iso8601, sha256_hex, CandidateKind, MemoryEvent, NewEvent, ScopeUri,
 };
@@ -51,6 +52,12 @@ impl MemoryStore {
         )?;
         let seq_no = tx.last_insert_rowid();
 
+        let date_tokens = format_fts_date_tokens(&occurred_at);
+        let fts_content = if date_tokens.is_empty() {
+            input.content_raw.clone()
+        } else {
+            format!("{}\n{}", input.content_raw, date_tokens)
+        };
         tx.execute(
             "INSERT INTO fts_memories (record_id, record_kind, scope_uri, content)
              VALUES (?1, ?2, ?3, ?4)",
@@ -58,9 +65,26 @@ impl MemoryStore {
                 id,
                 CandidateKind::RawEvent.as_str(),
                 input.scope_uri.as_str(),
-                input.content_raw,
+                fts_content,
             ],
         )?;
+
+        let chunks = chunk_event_content(&input.content_raw, Some(&occurred_at));
+        if !chunks.is_empty() {
+            let mut chunk_stmt = tx.prepare(
+                "INSERT INTO fts_chunks (record_id, chunk_index, record_kind, scope_uri, content)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for chunk in &chunks {
+                chunk_stmt.execute(params![
+                    id,
+                    chunk.chunk_index as i64,
+                    CandidateKind::RawEvent.as_str(),
+                    input.scope_uri.as_str(),
+                    chunk.fts_text,
+                ])?;
+            }
+        }
         tx.commit()?;
 
         Ok(MemoryEvent {
@@ -236,8 +260,13 @@ impl MemoryStore {
         for id in event_ids {
             deleted += tx.execute("DELETE FROM memory_events WHERE id = ?1", params![id])?;
             tx.execute("DELETE FROM fts_memories WHERE record_id = ?1", params![id])?;
+            tx.execute("DELETE FROM fts_chunks WHERE record_id = ?1", params![id])?;
             tx.execute(
                 "DELETE FROM memory_vectors WHERE record_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM memory_chunk_vectors WHERE record_id = ?1",
                 params![id],
             )?;
             tx.execute(

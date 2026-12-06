@@ -1,5 +1,7 @@
 pub mod expand;
+pub mod facets;
 pub mod render;
+pub mod temporal;
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,14 +13,40 @@ use crate::core::similarity::{jaccard_similarity, meaningful_tokens};
 use crate::http::embedder::Embedder;
 use crate::store::MemoryStore;
 
-pub use expand::{expand_query_terms, token_coverage_score};
+pub use expand::{
+    content_tokens, document_token_set, expand_query_terms, idf_weighted_coverage,
+    token_coverage_score,
+};
+pub use facets::extract_query_facets;
 pub use render::{render_context_blocks, render_standing_rules_markdown};
+pub use temporal::{parse_temporal_intent, temporal_alignment_score, TemporalIntent};
 
-const RRF_K: f64 = 60.0;
-const ENTITY_RRF_WEIGHT: f64 = 0.85;
-const SQE_TOP_SCORE_THRESHOLD: f64 = 0.0175;
-const SQE_RRF_WEIGHT: f64 = 0.5;
+const RANK_K: f64 = 20.0;
 const READ_NEAR_DUPLICATE_THRESHOLD: f64 = 0.72;
+const CROSS_SESSION_DUPLICATE_THRESHOLD: f64 = 0.92;
+const LONG_SESSION_MIN_CHARS: usize = 600;
+
+#[derive(Debug, Default, Clone)]
+struct CandidateSignals {
+    dense_doc: f64,
+    dense_chunk_max: f64,
+    dense_chunk_top2: f64,
+    fts_doc: f64,
+    fts_chunk_max: f64,
+    fts_chunk_top2: f64,
+    fts_phrase: f64,
+    sqe: f64,
+    literal: f64,
+    entity: f64,
+    best_facet: f64,
+    facet_hits: usize,
+}
+
+struct LoadedCandidate {
+    key: (String, CandidateKind),
+    session_id: Option<String>,
+    candidate: ScoredCandidate,
+}
 
 pub struct HybridRetriever<'a> {
     store: &'a MemoryStore,
@@ -34,49 +62,85 @@ impl<'a> HybridRetriever<'a> {
         let standing_rules = self
             .store
             .list_active_standing_rules(&query.scope_uri, 40)?;
-        let candidate_pool = (query.limit.max(4)) * 4;
+        let candidate_pool = (query.limit.max(4) * 6).max(60);
 
-        let fts_hits = self
+        let fts_doc_hits = self
             .store
             .search_fts(&query.text, &query.scope_uri, candidate_pool)?;
-        let vec_hits = match self.embedder.embed_query(&query.text)? {
-            Some(ref qvec) => self
-                .store
-                .search_vectors(qvec, &query.scope_uri, candidate_pool)?,
-            None => Vec::new(),
+        let fts_chunk_hits =
+            self.store
+                .search_fts_chunks(&query.text, &query.scope_uri, candidate_pool)?;
+        let fts_phrase_hits =
+            self.store
+                .search_fts_phrases(&query.text, &query.scope_uri, candidate_pool)?;
+
+        let (vec_doc_hits, vec_chunk_hits) = match self.embedder.embed_query(&query.text)? {
+            Some(ref qvec) => (
+                self.store
+                    .search_vectors(qvec, &query.scope_uri, candidate_pool)?,
+                self.store
+                    .search_chunk_vectors(qvec, &query.scope_uri, candidate_pool)?,
+            ),
+            None => (Vec::new(), Vec::new()),
         };
+
         let entity_hits =
             self.store
                 .search_by_entities(&query.text, &query.scope_uri, candidate_pool)?;
 
-        let mut fused: HashMap<(String, CandidateKind), f64> = HashMap::new();
-        for (rank, (id, kind, _)) in fts_hits.iter().enumerate() {
-            let entry = fused.entry((id.clone(), *kind)).or_insert(0.0);
-            *entry += 1.0 / (RRF_K + (rank as f64) + 1.0);
+        let mut signals: HashMap<(String, CandidateKind), CandidateSignals> = HashMap::new();
+
+        for (id, kind, score) in &fts_doc_hits {
+            signals.entry((id.clone(), *kind)).or_default().fts_doc = *score;
         }
-        for (rank, (id, kind, _)) in vec_hits.iter().enumerate() {
-            let entry = fused.entry((id.clone(), *kind)).or_insert(0.0);
-            *entry += 1.0 / (RRF_K + (rank as f64) + 1.0);
+        for (id, kind, max_s, top2_s) in &fts_chunk_hits {
+            let entry = signals.entry((id.clone(), *kind)).or_default();
+            entry.fts_chunk_max = *max_s;
+            entry.fts_chunk_top2 = *top2_s;
         }
-        for (rank, (id, kind, _)) in entity_hits.iter().enumerate() {
-            let entry = fused.entry((id.clone(), *kind)).or_insert(0.0);
-            *entry += ENTITY_RRF_WEIGHT / (RRF_K + (rank as f64) + 1.0);
+        for (id, kind, score) in &fts_phrase_hits {
+            signals.entry((id.clone(), *kind)).or_default().fts_phrase = *score;
+        }
+        for (id, kind, score) in &vec_doc_hits {
+            signals.entry((id.clone(), *kind)).or_default().dense_doc = *score;
+        }
+        for (id, kind, max_s, top2_s) in &vec_chunk_hits {
+            let entry = signals.entry((id.clone(), *kind)).or_default();
+            entry.dense_chunk_max = *max_s;
+            entry.dense_chunk_top2 = *top2_s;
+        }
+        for (id, kind, score) in &entity_hits {
+            signals.entry((id.clone(), *kind)).or_default().entity = *score;
         }
 
-        let top_score = fused.values().copied().fold(0.0_f64, f64::max);
-        if fts_hits.is_empty() || top_score < SQE_TOP_SCORE_THRESHOLD {
+        let has_dense = !vec_doc_hits.is_empty() || !vec_chunk_hits.is_empty();
+        let lexical_sparse = (fts_doc_hits.is_empty() && fts_chunk_hits.is_empty())
+            || (!has_dense && fts_doc_hits.len() < 3 && fts_chunk_hits.len() < 3);
+
+        if lexical_sparse {
             if let Some(expanded) = expand_query_terms(&query.text) {
-                let sqe_hits =
+                for (id, kind, score) in
                     self.store
-                        .search_fts(&expanded, &query.scope_uri, candidate_pool)?;
-                for (rank, (id, kind, _)) in sqe_hits.iter().enumerate() {
-                    let entry = fused.entry((id.clone(), *kind)).or_insert(0.0);
-                    *entry += SQE_RRF_WEIGHT / (RRF_K + (rank as f64) + 1.0);
+                        .search_fts(&expanded, &query.scope_uri, candidate_pool)?
+                {
+                    let entry = signals.entry((id, kind)).or_default();
+                    if score > entry.sqe {
+                        entry.sqe = score;
+                    }
+                }
+                for (id, kind, max_s, _) in
+                    self.store
+                        .search_fts_chunks(&expanded, &query.scope_uri, candidate_pool)?
+                {
+                    let entry = signals.entry((id, kind)).or_default();
+                    if max_s > entry.sqe {
+                        entry.sqe = max_s;
+                    }
                 }
             }
         }
 
-        if fts_hits.is_empty() && query.text.trim().len() >= 3 {
+        if fts_doc_hits.is_empty() && fts_chunk_hits.is_empty() && query.text.trim().len() >= 3 {
             let literal_hits = self.store.grep_literal(
                 &query.text,
                 &query.scope_uri,
@@ -84,30 +148,45 @@ impl<'a> HybridRetriever<'a> {
                 query.limit.max(4),
             )?;
             for (rank, evt) in literal_hits.iter().enumerate() {
-                let entry = fused
+                signals
                     .entry((evt.id.clone(), CandidateKind::RawEvent))
-                    .or_insert(0.0);
-                *entry += 1.0 / (RRF_K + (rank as f64) + 1.0);
+                    .or_default()
+                    .literal = rank_decay(rank);
             }
         }
+
+        let facets = extract_query_facets(&query.text);
+        if !facets.is_empty() {
+            self.accumulate_facet_signals(
+                &facets,
+                &query.scope_uri,
+                candidate_pool,
+                has_dense,
+                &mut signals,
+            )?;
+        }
+
+        let dense_channel = compute_dense_channel(&signals);
+        let lex_channel = compute_lexical_channel(&signals);
+        let entity_channel = compute_simple_channel(&signals, |s| s.entity);
 
         let already_injected = match query.conversation_id {
             Some(ref cid) => self.store.get_injected_ids(cid)?,
             None => HashSet::new(),
         };
 
-        let query_lower = query.text.trim().to_lowercase();
-        let mut active_candidates: Vec<ScoredCandidate> = Vec::new();
+        let mut loaded_active: Vec<LoadedCandidate> = Vec::new();
         let mut contested_items: Vec<ScoredCandidate> = Vec::new();
         let mut superseded_source_events: HashSet<String> = HashSet::new();
 
-        for ((id, kind), base_score) in fused {
-            if already_injected.contains(&id) {
+        for key in signals.keys() {
+            let (ref id, kind) = *key;
+            if already_injected.contains(id) {
                 continue;
             }
             match kind {
                 CandidateKind::CuratedItem => {
-                    let Some(item) = self.store.get_item(&id)? else {
+                    let Some(item) = self.store.get_item(id)? else {
                         continue;
                     };
                     if !item.source_event_ids.is_empty()
@@ -126,15 +205,6 @@ impl<'a> HybridRetriever<'a> {
                         }
                         continue;
                     }
-                    let mut score = base_score;
-                    if item.verification_status.is_verified() {
-                        score += 0.002;
-                    }
-                    score += token_coverage_score(&query.text, &item.content) * 0.004;
-                    if !query_lower.is_empty() && item.content.to_lowercase().contains(&query_lower)
-                    {
-                        score += 0.003;
-                    }
                     let candidate = ScoredCandidate {
                         id: item.id,
                         kind: CandidateKind::CuratedItem,
@@ -143,7 +213,7 @@ impl<'a> HybridRetriever<'a> {
                         author_id: None,
                         content: item.content,
                         occurred_at: item.valid_from,
-                        score,
+                        score: 0.0,
                         verification_status: item.verification_status,
                         source_event_ids: item.source_event_ids,
                         supersedes_id: item.supersedes_id,
@@ -153,11 +223,15 @@ impl<'a> HybridRetriever<'a> {
                             contested_items.push(candidate);
                         }
                     } else {
-                        active_candidates.push(candidate);
+                        loaded_active.push(LoadedCandidate {
+                            key: key.clone(),
+                            session_id: None,
+                            candidate,
+                        });
                     }
                 }
                 CandidateKind::RawEvent => {
-                    let Some(evt) = self.store.get_event(&id)? else {
+                    let Some(evt) = self.store.get_event(id)? else {
                         continue;
                     };
                     if let Some(ref as_of) = query.as_of {
@@ -165,17 +239,8 @@ impl<'a> HybridRetriever<'a> {
                             continue;
                         }
                     }
-                    let mut score = base_score;
-                    if evt.verification_status.is_verified() {
-                        score += 0.001;
-                    }
-                    score += token_coverage_score(&query.text, &evt.content_raw) * 0.004;
-                    if !query_lower.is_empty()
-                        && evt.content_raw.to_lowercase().contains(&query_lower)
-                    {
-                        score += 0.003;
-                    }
-                    active_candidates.push(ScoredCandidate {
+                    let session_id = Some(evt.session_id);
+                    let candidate = ScoredCandidate {
                         id: evt.id,
                         kind: CandidateKind::RawEvent,
                         item_type: None,
@@ -183,24 +248,113 @@ impl<'a> HybridRetriever<'a> {
                         author_id: Some(evt.author_id),
                         content: evt.content_raw,
                         occurred_at: evt.occurred_at,
-                        score,
+                        score: 0.0,
                         verification_status: evt.verification_status,
                         source_event_ids: Vec::new(),
                         supersedes_id: None,
+                    };
+                    loaded_active.push(LoadedCandidate {
+                        key: key.clone(),
+                        session_id,
+                        candidate,
                     });
                 }
             }
         }
 
-        let active_has_superseding = active_candidates.iter().any(|c| c.supersedes_id.is_some());
+        let q_tokens = content_tokens(&query.text);
+        let doc_token_sets: Vec<HashSet<String>> = loaded_active
+            .iter()
+            .map(|c| document_token_set(&c.candidate.content))
+            .collect();
+        let idf_map = compute_pool_idf(&q_tokens, &doc_token_sets);
 
-        active_candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let query_lower = query.text.trim().to_lowercase();
+        let temporal_intent = parse_temporal_intent(&query.text, query.as_of.as_deref());
+
+        let mut max_pre_temporal = 0.0_f64;
+        for (loaded, doc_tokens) in loaded_active.iter_mut().zip(doc_token_sets.iter()) {
+            let sig = signals.get(&loaded.key).cloned().unwrap_or_default();
+            let d_ch = dense_channel.get(&loaded.key).copied().unwrap_or(0.0);
+            let l_ch = lex_channel.get(&loaded.key).copied().unwrap_or(0.0);
+            let e_ch = entity_channel.get(&loaded.key).copied().unwrap_or(0.0);
+            let idf_cov = idf_weighted_coverage(&q_tokens, doc_tokens, &idf_map);
+
+            let mut score = if has_dense {
+                0.56 * d_ch + 0.25 * l_ch + 0.11 * idf_cov + 0.08 * (d_ch * l_ch).sqrt()
+            } else {
+                0.72 * l_ch + 0.28 * idf_cov
+            };
+
+            if sig.best_facet > 0.0 {
+                let facet_blended = 0.42 * score + 0.58 * sig.best_facet;
+                score = score.max(facet_blended);
+                if sig.facet_hits >= 2 {
+                    score += 0.04;
+                }
+            }
+
+            if e_ch > 0.0 {
+                score += 0.30 * e_ch;
+            }
+            if loaded.candidate.verification_status.is_verified() {
+                score += 0.015;
+            }
+            if query_lower.len() >= 4
+                && loaded
+                    .candidate
+                    .content
+                    .to_lowercase()
+                    .contains(&query_lower)
+            {
+                score += 0.03;
+            }
+
+            loaded.candidate.score = score;
+            if score > max_pre_temporal {
+                max_pre_temporal = score;
+            }
+        }
+
+        if temporal_intent.has_signal() && max_pre_temporal > 0.0 {
+            for loaded in &mut loaded_active {
+                let rel_gate = (loaded.candidate.score / max_pre_temporal)
+                    .clamp(0.0, 1.0)
+                    .sqrt();
+                let t_score = temporal_alignment_score(
+                    &temporal_intent,
+                    &loaded.candidate.occurred_at,
+                    query.as_of.as_deref(),
+                    &loaded.candidate.content,
+                );
+                loaded.candidate.score += 0.16 * rel_gate * t_score;
+            }
+        }
+
+        for cand in &mut contested_items {
+            let key = (cand.id.clone(), cand.kind);
+            let d_ch = dense_channel.get(&key).copied().unwrap_or(0.0);
+            let l_ch = lex_channel.get(&key).copied().unwrap_or(0.0);
+            let e_ch = entity_channel.get(&key).copied().unwrap_or(0.0);
+            cand.score = if has_dense {
+                0.56 * d_ch + 0.34 * l_ch + 0.10 * e_ch
+            } else {
+                0.80 * l_ch + 0.20 * e_ch
+            };
+        }
+
+        let active_has_superseding = loaded_active
+            .iter()
+            .any(|c| c.candidate.supersedes_id.is_some());
+
+        loaded_active.sort_by(|a, b| b.candidate.score.total_cmp(&a.candidate.score));
         contested_items.sort_by(|a, b| b.score.total_cmp(&a.score));
 
         let mut seen_normalized: HashSet<String> = HashSet::new();
-        let mut selected_tokens: Vec<HashSet<String>> = Vec::new();
+        let mut selected_tokens: Vec<(Option<String>, HashSet<String>)> = Vec::new();
         let mut curated_selected: Vec<ScoredCandidate> = Vec::new();
-        for cand in active_candidates {
+        for loaded in loaded_active {
+            let cand = loaded.candidate;
             if active_has_superseding
                 && cand.kind == CandidateKind::RawEvent
                 && superseded_source_events.contains(&cand.id)
@@ -211,15 +365,26 @@ impl<'a> HybridRetriever<'a> {
             if !seen_normalized.insert(norm) {
                 continue;
             }
+            let is_long = cand.content.chars().count() >= LONG_SESSION_MIN_CHARS;
             let tokens = meaningful_tokens(&cand.content);
-            if tokens.len() >= 3
-                && selected_tokens
-                    .iter()
-                    .any(|prev| jaccard_similarity(&tokens, prev) >= READ_NEAR_DUPLICATE_THRESHOLD)
-            {
-                continue;
+            if tokens.len() >= 3 {
+                let duplicate = selected_tokens.iter().any(|(prev_sid, prev_tokens)| {
+                    let distinct_sessions = is_long
+                        && loaded.session_id.is_some()
+                        && prev_sid.is_some()
+                        && loaded.session_id != *prev_sid;
+                    let threshold = if distinct_sessions {
+                        CROSS_SESSION_DUPLICATE_THRESHOLD
+                    } else {
+                        READ_NEAR_DUPLICATE_THRESHOLD
+                    };
+                    jaccard_similarity(&tokens, prev_tokens) >= threshold
+                });
+                if duplicate {
+                    continue;
+                }
             }
-            selected_tokens.push(tokens);
+            selected_tokens.push((loaded.session_id, tokens));
             curated_selected.push(cand);
             if curated_selected.len() >= query.limit {
                 break;
@@ -301,6 +466,246 @@ impl<'a> HybridRetriever<'a> {
         self.store.touch_items(&touched_items)?;
         Ok(result)
     }
+
+    fn accumulate_facet_signals(
+        &self,
+        facets: &[String],
+        scope_uri: &crate::core::domain::ScopeUri,
+        candidate_pool: usize,
+        has_dense: bool,
+        signals: &mut HashMap<(String, CandidateKind), CandidateSignals>,
+    ) -> Result<()> {
+        let sub_limit = (candidate_pool / 2).max(20);
+        for facet in facets {
+            let mut sub_signals: HashMap<(String, CandidateKind), CandidateSignals> =
+                HashMap::new();
+
+            for (id, kind, score) in self.store.search_fts(facet, scope_uri, sub_limit)? {
+                sub_signals.entry((id, kind)).or_default().fts_doc = score;
+            }
+            for (id, kind, max_s, top2_s) in
+                self.store.search_fts_chunks(facet, scope_uri, sub_limit)?
+            {
+                let e = sub_signals.entry((id, kind)).or_default();
+                e.fts_chunk_max = max_s;
+                e.fts_chunk_top2 = top2_s;
+            }
+            for (id, kind, score) in self.store.search_fts_phrases(facet, scope_uri, sub_limit)? {
+                sub_signals.entry((id, kind)).or_default().fts_phrase = score;
+            }
+
+            let mut facet_has_dense = false;
+            if has_dense {
+                if let Some(ref fvec) = self.embedder.embed_query(facet)? {
+                    for (id, kind, score) in
+                        self.store.search_vectors(fvec, scope_uri, sub_limit)?
+                    {
+                        sub_signals.entry((id, kind)).or_default().dense_doc = score;
+                        facet_has_dense = true;
+                    }
+                    for (id, kind, max_s, top2_s) in
+                        self.store.search_chunk_vectors(fvec, scope_uri, sub_limit)?
+                    {
+                        let e = sub_signals.entry((id, kind)).or_default();
+                        e.dense_chunk_max = max_s;
+                        e.dense_chunk_top2 = top2_s;
+                        facet_has_dense = true;
+                    }
+                }
+            }
+
+            let f_dense = compute_dense_channel(&sub_signals);
+            let f_lex = compute_lexical_channel(&sub_signals);
+
+            for key in sub_signals.keys() {
+                let d = f_dense.get(key).copied().unwrap_or(0.0);
+                let l = f_lex.get(key).copied().unwrap_or(0.0);
+                let combined = if facet_has_dense {
+                    0.65 * d + 0.27 * l + 0.08 * (d * l).sqrt()
+                } else {
+                    l
+                };
+                if combined <= 0.0 {
+                    continue;
+                }
+                let entry = signals.entry(key.clone()).or_default();
+                if combined > entry.best_facet {
+                    entry.best_facet = combined;
+                }
+                if combined >= 0.50 {
+                    entry.facet_hits += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn rank_decay(rank: usize) -> f64 {
+    (RANK_K + 1.0) / (RANK_K + (rank as f64) + 1.0)
+}
+
+fn compute_dense_channel(
+    signals: &HashMap<(String, CandidateKind), CandidateSignals>,
+) -> HashMap<(String, CandidateKind), f64> {
+    let mut raw: Vec<((String, CandidateKind), f64)> = Vec::new();
+    for (key, s) in signals {
+        let has_chunk = s.dense_chunk_max > 0.0;
+        let has_doc = s.dense_doc > 0.0;
+        let val = match (has_chunk, has_doc) {
+            (true, true) => {
+                0.72 * s.dense_chunk_max + 0.18 * s.dense_chunk_top2 + 0.10 * s.dense_doc
+            }
+            (true, false) => 0.80 * s.dense_chunk_max + 0.20 * s.dense_chunk_top2,
+            (false, true) => s.dense_doc,
+            (false, false) => 0.0,
+        };
+        if val > 0.0 {
+            raw.push((key.clone(), val));
+        }
+    }
+    if raw.is_empty() {
+        return HashMap::new();
+    }
+    raw.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let max_val = raw[0].1;
+    let floor = (max_val - 0.30).max(0.0);
+    let span = (max_val - floor).max(1e-6);
+
+    let mut out = HashMap::with_capacity(raw.len());
+    for (rank, (key, val)) in raw.into_iter().enumerate() {
+        let mag = ((val - floor) / span).clamp(0.0, 1.0);
+        let rrf = rank_decay(rank);
+        out.insert(key, 0.72 * mag + 0.28 * rrf);
+    }
+    out
+}
+
+fn compute_lexical_channel(
+    signals: &HashMap<(String, CandidateKind), CandidateSignals>,
+) -> HashMap<(String, CandidateKind), f64> {
+    let doc_norm = normalize_scored_channel(signals, |s| s.fts_doc);
+    let chunk_norm = normalize_scored_channel(signals, |s| {
+        if s.fts_chunk_max > 0.0 {
+            0.78 * s.fts_chunk_max + 0.22 * s.fts_chunk_top2
+        } else {
+            0.0
+        }
+    });
+    let phrase_norm = normalize_scored_channel(signals, |s| s.fts_phrase);
+    let sqe_norm = normalize_scored_channel(signals, |s| s.sqe);
+
+    let mut out = HashMap::new();
+    for (key, s) in signals {
+        let d = doc_norm.get(key).copied().unwrap_or(0.0);
+        let c = chunk_norm.get(key).copied().unwrap_or(0.0);
+        let p = phrase_norm.get(key).copied().unwrap_or(0.0);
+        let q = sqe_norm.get(key).copied().unwrap_or(0.0);
+
+        let primary = if key.1 == CandidateKind::RawEvent && !chunk_norm.is_empty() {
+            if !phrase_norm.is_empty() {
+                0.55 * c + 0.33 * d + 0.12 * p
+            } else {
+                0.62 * c + 0.38 * d
+            }
+        } else if !phrase_norm.is_empty() {
+            0.85 * d + 0.15 * p
+        } else {
+            d
+        };
+
+        let mut combined = primary;
+        if q > 0.0 {
+            combined = combined.max(0.65 * q);
+        }
+        if s.literal > 0.0 {
+            combined = combined.max(0.75 * s.literal);
+        }
+        if combined > 0.0 {
+            out.insert(key.clone(), combined.clamp(0.0, 1.0));
+        }
+    }
+    out
+}
+
+fn normalize_scored_channel<F>(
+    signals: &HashMap<(String, CandidateKind), CandidateSignals>,
+    extractor: F,
+) -> HashMap<(String, CandidateKind), f64>
+where
+    F: Fn(&CandidateSignals) -> f64,
+{
+    let mut items: Vec<((String, CandidateKind), f64)> = signals
+        .iter()
+        .filter_map(|(k, s)| {
+            let v = extractor(s);
+            if v > 0.0 {
+                Some((k.clone(), v))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if items.is_empty() {
+        return HashMap::new();
+    }
+    items.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let max_val = items[0].1.max(1e-6);
+
+    let mut out = HashMap::with_capacity(items.len());
+    for (rank, (key, val)) in items.into_iter().enumerate() {
+        let mag = (val / max_val).clamp(0.0, 1.0);
+        let rrf = rank_decay(rank);
+        out.insert(key, 0.75 * mag + 0.25 * rrf);
+    }
+    out
+}
+
+fn compute_simple_channel<F>(
+    signals: &HashMap<(String, CandidateKind), CandidateSignals>,
+    extractor: F,
+) -> HashMap<(String, CandidateKind), f64>
+where
+    F: Fn(&CandidateSignals) -> f64,
+{
+    let mut max_val = 0.0_f64;
+    for s in signals.values() {
+        let v = extractor(s);
+        if v > max_val {
+            max_val = v;
+        }
+    }
+    if max_val <= 0.0 {
+        return HashMap::new();
+    }
+    let mut out = HashMap::new();
+    for (k, s) in signals {
+        let v = extractor(s);
+        if v > 0.0 {
+            out.insert(k.clone(), (v / max_val).clamp(0.0, 1.0));
+        }
+    }
+    out
+}
+
+fn compute_pool_idf(
+    query_tokens: &[String],
+    doc_token_sets: &[HashSet<String>],
+) -> HashMap<String, f64> {
+    let mut idf = HashMap::new();
+    if query_tokens.is_empty() || doc_token_sets.is_empty() {
+        return idf;
+    }
+    let n = doc_token_sets.len() as f64;
+    for tok in query_tokens {
+        let df = doc_token_sets
+            .iter()
+            .filter(|set| set.contains(tok))
+            .count() as f64;
+        let weight = ((n + 1.0) / (df + 1.0)).ln() + 1.0;
+        idf.insert(tok.clone(), weight);
+    }
+    idf
 }
 
 fn is_item_visible(item: &MemoryItem, as_of: Option<&str>) -> bool {

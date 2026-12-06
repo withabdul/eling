@@ -5,6 +5,32 @@ use crate::core::domain::{normalize_vector, now_iso8601, CandidateKind, MemoryEv
 use crate::core::error::{ElingError, Result};
 use crate::store::{row_to_event, scope_params, MemoryStore};
 
+const RETRIEVAL_STOPWORDS: &[&str] = &[
+    "a", "about", "all", "also", "am", "an", "and", "any", "are", "as", "ask", "asked", "at", "be",
+    "been", "being", "both", "but", "by", "can", "could", "did", "do", "does", "doing", "done",
+    "each", "ever", "few", "for", "from", "get", "got", "had", "has", "have", "having", "he",
+    "her", "here", "hers", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "just",
+    "know", "many", "me", "mention", "mentioned", "might", "more", "most", "much", "must", "my",
+    "no", "not", "of", "off", "on", "once", "or", "other", "our", "ours", "out", "over", "own",
+    "recall", "remember", "said", "same", "say", "saying", "she", "should", "so", "some", "such",
+    "talk", "talked", "talking", "tell", "than", "that", "the", "their", "theirs", "them", "then",
+    "there", "these", "they", "thing", "things", "think", "thinking", "this", "those", "thought",
+    "through", "to", "told", "too", "under", "up", "us", "very", "was", "we", "were", "what",
+    "when", "where", "which", "while", "who", "whom", "whose", "why", "will", "with", "would",
+    "you", "your", "yours", "adalah", "akan", "aku", "apa", "apakah", "atau", "bagaimana", "belum",
+    "bisa", "dan", "dari", "dengan", "di", "dimana", "ini", "itu", "kamu", "kapan", "ke", "kita",
+    "pada", "saya", "siapa", "sudah", "tidak", "untuk", "yang",
+];
+
+pub struct ChunkVectorEntry<'a> {
+    pub record_id: &'a str,
+    pub chunk_index: usize,
+    pub record_kind: CandidateKind,
+    pub scope_uri: &'a ScopeUri,
+    pub model_name: &'a str,
+    pub vector: &'a [f32],
+}
+
 impl MemoryStore {
     pub fn upsert_vector(
         &self,
@@ -44,6 +70,80 @@ impl MemoryStore {
         Ok(())
     }
 
+    pub fn upsert_chunk_vector(&self, entry: &ChunkVectorEntry<'_>) -> Result<()> {
+        if entry.vector.is_empty() {
+            return Err(ElingError::Embedding("empty vector".to_string()));
+        }
+        let normalized = normalize_vector(entry.vector, None);
+        let bytes = encode_f32_le(&normalized);
+        let updated_at = now_iso8601();
+        self.conn.execute(
+            "INSERT INTO memory_chunk_vectors (
+                record_id, chunk_index, record_kind, scope_uri, model_name, dims, vector, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(record_id, chunk_index) DO UPDATE SET
+                record_kind = excluded.record_kind,
+                scope_uri = excluded.scope_uri,
+                model_name = excluded.model_name,
+                dims = excluded.dims,
+                vector = excluded.vector,
+                updated_at = excluded.updated_at",
+            params![
+                entry.record_id,
+                entry.chunk_index as i64,
+                entry.record_kind.as_str(),
+                entry.scope_uri.as_str(),
+                entry.model_name,
+                normalized.len() as i64,
+                bytes,
+                updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_chunk_vectors_batch(&self, entries: &[ChunkVectorEntry<'_>]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let updated_at = now_iso8601();
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO memory_chunk_vectors (
+                    record_id, chunk_index, record_kind, scope_uri,
+                    model_name, dims, vector, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(record_id, chunk_index) DO UPDATE SET
+                    record_kind = excluded.record_kind,
+                    scope_uri = excluded.scope_uri,
+                    model_name = excluded.model_name,
+                    dims = excluded.dims,
+                    vector = excluded.vector,
+                    updated_at = excluded.updated_at",
+            )?;
+            for entry in entries {
+                if entry.vector.is_empty() {
+                    continue;
+                }
+                let normalized = normalize_vector(entry.vector, None);
+                let bytes = encode_f32_le(&normalized);
+                stmt.execute(params![
+                    entry.record_id,
+                    entry.chunk_index as i64,
+                    entry.record_kind.as_str(),
+                    entry.scope_uri.as_str(),
+                    entry.model_name,
+                    normalized.len() as i64,
+                    bytes,
+                    updated_at,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn search_fts(
         &self,
         query: &str,
@@ -53,6 +153,134 @@ impl MemoryStore {
         let Some(fts_expr) = build_safe_fts_query(query) else {
             return Ok(Vec::new());
         };
+        self.run_fts_doc_query(&fts_expr, scope_uri, limit)
+    }
+
+    pub fn search_fts_chunks(
+        &self,
+        query: &str,
+        scope_uri: &ScopeUri,
+        limit: usize,
+    ) -> Result<Vec<(String, CandidateKind, f64, f64)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(fts_expr) = build_safe_fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let (exact, pattern) = scope_params(scope_uri);
+        let raw_limit = (limit * 6).max(60);
+        let mut stmt = self.conn.prepare(
+            "SELECT record_id, record_kind, bm25(fts_chunks) AS rank_score
+             FROM fts_chunks
+             WHERE fts_chunks MATCH ?1
+               AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')
+             ORDER BY rank_score ASC
+             LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(params![fts_expr, exact, pattern, raw_limit as i64], |row| {
+            let record_id: String = row.get(0)?;
+            let kind_raw: String = row.get(1)?;
+            let bm25_val: f64 = row.get(2)?;
+            Ok((record_id, kind_raw, bm25_val))
+        })?;
+
+        let mut agg: HashMap<(String, CandidateKind), (f64, f64)> = HashMap::new();
+        for row in rows {
+            let (record_id, kind_raw, bm25_val) = row?;
+            let Some(kind) = CandidateKind::parse(&kind_raw) else {
+                continue;
+            };
+            let score = (-bm25_val).max(0.0);
+            update_top2(&mut agg, (record_id, kind), score);
+        }
+
+        let mut ranked: Vec<(String, CandidateKind, f64, f64)> = agg
+            .into_iter()
+            .map(|((id, kind), (b1, b2))| {
+                let top2_mean = if b2 > 0.0 { 0.5 * (b1 + b2) } else { b1 };
+                (id, kind, b1, top2_mean)
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            let sa = 0.78 * a.2 + 0.22 * a.3;
+            let sb = 0.78 * b.2 + 0.22 * b.3;
+            sb.total_cmp(&sa)
+        });
+        ranked.truncate(limit);
+        Ok(ranked)
+    }
+
+    pub fn search_fts_phrases(
+        &self,
+        query: &str,
+        scope_uri: &ScopeUri,
+        limit: usize,
+    ) -> Result<Vec<(String, CandidateKind, f64)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(phrase_expr) = build_phrase_fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let (exact, pattern) = scope_params(scope_uri);
+        let raw_limit = (limit * 4).max(40);
+        let mut best: HashMap<(String, CandidateKind), f64> = HashMap::new();
+
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT record_id, record_kind, bm25(fts_chunks) AS rank_score
+                 FROM fts_chunks
+                 WHERE fts_chunks MATCH ?1
+                   AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')
+                 ORDER BY rank_score ASC
+                 LIMIT ?4",
+            )?;
+            let rows =
+                stmt.query_map(params![phrase_expr, exact, pattern, raw_limit as i64], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, f64>(2)?,
+                    ))
+                })?;
+            for row in rows {
+                let (record_id, kind_raw, bm25_val) = row?;
+                if let Some(kind) = CandidateKind::parse(&kind_raw) {
+                    let score = (-bm25_val).max(0.0);
+                    let entry = best.entry((record_id, kind)).or_insert(0.0);
+                    if score > *entry {
+                        *entry = score;
+                    }
+                }
+            }
+        }
+
+        for (record_id, kind, score) in self.run_fts_doc_query(&phrase_expr, scope_uri, limit)? {
+            let entry = best.entry((record_id, kind)).or_insert(0.0);
+            if score > *entry {
+                *entry = score;
+            }
+        }
+
+        let mut ranked: Vec<(String, CandidateKind, f64)> = best
+            .into_iter()
+            .map(|((id, kind), score)| (id, kind, score))
+            .collect();
+        ranked.sort_by(|a, b| b.2.total_cmp(&a.2));
+        ranked.truncate(limit);
+        Ok(ranked)
+    }
+
+    fn run_fts_doc_query(
+        &self,
+        fts_expr: &str,
+        scope_uri: &ScopeUri,
+        limit: usize,
+    ) -> Result<Vec<(String, CandidateKind, f64)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let (exact, pattern) = scope_params(scope_uri);
         let mut stmt = self.conn.prepare(
             "SELECT record_id, record_kind, bm25(fts_memories) AS rank_score
@@ -73,7 +301,7 @@ impl MemoryStore {
         for row in rows {
             let (record_id, kind_raw, bm25_val) = row?;
             if let Some(kind) = CandidateKind::parse(&kind_raw) {
-                results.push((record_id, kind, -bm25_val));
+                results.push((record_id, kind, (-bm25_val).max(0.0)));
             }
         }
         Ok(results)
@@ -119,6 +347,58 @@ impl MemoryStore {
         Ok(scored)
     }
 
+    pub fn search_chunk_vectors(
+        &self,
+        query_vector: &[f32],
+        scope_uri: &ScopeUri,
+        limit: usize,
+    ) -> Result<Vec<(String, CandidateKind, f64, f64)>> {
+        if query_vector.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let normalized_q = normalize_vector(query_vector, None);
+        let (exact, pattern) = scope_params(scope_uri);
+        let mut stmt = self.conn.prepare(
+            "SELECT record_id, record_kind, vector
+             FROM memory_chunk_vectors
+             WHERE (scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\')
+               AND dims = ?3",
+        )?;
+        let rows = stmt.query_map(params![exact, pattern, normalized_q.len() as i64], |row| {
+            let record_id: String = row.get(0)?;
+            let kind_raw: String = row.get(1)?;
+            let blob: Vec<u8> = row.get(2)?;
+            Ok((record_id, kind_raw, blob))
+        })?;
+
+        let mut agg: HashMap<(String, CandidateKind), (f64, f64)> = HashMap::new();
+        for row in rows {
+            let (record_id, kind_raw, blob) = row?;
+            let Some(kind) = CandidateKind::parse(&kind_raw) else {
+                continue;
+            };
+            let sim = dot_product_le_bytes(&normalized_q, &blob);
+            if sim > 0.0 {
+                update_top2(&mut agg, (record_id, kind), sim);
+            }
+        }
+
+        let mut ranked: Vec<(String, CandidateKind, f64, f64)> = agg
+            .into_iter()
+            .map(|((id, kind), (b1, b2))| {
+                let top2_mean = if b2 > 0.0 { 0.5 * (b1 + b2) } else { b1 };
+                (id, kind, b1, top2_mean)
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            let sa = 0.80 * a.2 + 0.20 * a.3;
+            let sb = 0.80 * b.2 + 0.20 * b.3;
+            sb.total_cmp(&sa)
+        });
+        ranked.truncate(limit);
+        Ok(ranked)
+    }
+
     pub fn search_by_entities(
         &self,
         query: &str,
@@ -131,7 +411,7 @@ impl MemoryStore {
         let query_tokens: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '/')
             .map(str::to_lowercase)
-            .filter(|t| t.len() >= 3)
+            .filter(|t| t.len() >= 3 && !is_retrieval_stopword(t))
             .collect();
         if query_tokens.is_empty() {
             return Ok(Vec::new());
@@ -328,18 +608,103 @@ impl MemoryStore {
     }
 }
 
+pub fn is_retrieval_stopword(token: &str) -> bool {
+    RETRIEVAL_STOPWORDS.contains(&token)
+}
+
 pub fn build_safe_fts_query(raw: &str) -> Option<String> {
-    let tokens: Vec<String> = raw
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .map(str::trim)
-        .filter(|t| t.len() >= 2)
-        .take(16)
-        .map(|t| format!("\"{}\"", t.replace('"', "")))
-        .collect();
-    if tokens.is_empty() {
-        return None;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut filtered: Vec<String> = Vec::new();
+    let mut fallback: Vec<String> = Vec::new();
+
+    for raw_tok in raw.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        let trimmed = raw_tok.trim();
+        if trimmed.len() < 2 {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        let escaped = format!("\"{}\"", trimmed.replace('"', ""));
+        if fallback.len() < 16 && !fallback.contains(&escaped) {
+            fallback.push(escaped.clone());
+        }
+        if is_retrieval_stopword(&lower) {
+            continue;
+        }
+        if seen.insert(lower) {
+            filtered.push(escaped);
+            if filtered.len() >= 32 {
+                break;
+            }
+        }
     }
-    Some(tokens.join(" OR "))
+
+    let chosen = if filtered.is_empty() {
+        fallback
+    } else {
+        filtered
+    };
+    if chosen.is_empty() {
+        None
+    } else {
+        Some(chosen.join(" OR "))
+    }
+}
+
+pub fn build_phrase_fts_query(raw: &str) -> Option<String> {
+    let mut phrases: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for segment in raw.split(|c: char| matches!(c, ',' | '.' | '?' | '!' | ';' | ':' | '(' | ')')) {
+        let mut prev_content: Option<String> = None;
+        for tok in segment.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            let trimmed = tok.trim();
+            if trimmed.len() < 2 {
+                prev_content = None;
+                continue;
+            }
+            let lower = trimmed.to_lowercase();
+            if is_retrieval_stopword(&lower) {
+                prev_content = None;
+                continue;
+            }
+            if let Some(prev) = prev_content.take() {
+                if prev != lower {
+                    let key = format!("{prev} {lower}");
+                    if seen.insert(key) {
+                        phrases.push(format!(
+                            "\"{} {}\"",
+                            prev.replace('"', ""),
+                            lower.replace('"', "")
+                        ));
+                        if phrases.len() >= 12 {
+                            return Some(phrases.join(" OR "));
+                        }
+                    }
+                }
+            }
+            prev_content = Some(lower);
+        }
+    }
+
+    if phrases.is_empty() {
+        None
+    } else {
+        Some(phrases.join(" OR "))
+    }
+}
+
+fn update_top2(
+    map: &mut HashMap<(String, CandidateKind), (f64, f64)>,
+    key: (String, CandidateKind),
+    score: f64,
+) {
+    let entry = map.entry(key).or_insert((0.0, 0.0));
+    if score > entry.0 {
+        entry.1 = entry.0;
+        entry.0 = score;
+    } else if score > entry.1 {
+        entry.1 = score;
+    }
 }
 
 fn encode_f32_le(values: &[f32]) -> Vec<u8> {
@@ -383,4 +748,33 @@ pub fn matches_literal_or_glob(haystack: &str, pattern: &str, case_sensitive: bo
         cursor += pos + part.len();
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_safe_fts_query_filters_stopwords_and_preserves_late_keywords() {
+        let q = build_safe_fts_query(
+            "What did I mention I was thinking about doing on the weekend after I finished reading that book by Haruki Murakami?",
+        )
+        .expect("query generated");
+        assert!(q.contains("\"Haruki\""));
+        assert!(q.contains("\"Murakami\""));
+        assert!(q.contains("\"weekend\""));
+        assert!(!q.contains("\"the\""));
+        assert!(!q.contains("\"about\""));
+        assert!(!q.contains("\"What\""));
+    }
+
+    #[test]
+    fn build_phrase_fts_query_extracts_adjacent_content_bigrams() {
+        let q = build_phrase_fts_query(
+            "Which book by Haruki Murakami did I read at the coffee shop in May?",
+        )
+        .expect("phrases generated");
+        assert!(q.contains("\"haruki murakami\""));
+        assert!(q.contains("\"coffee shop\""));
+    }
 }

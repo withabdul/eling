@@ -16,7 +16,22 @@ pub fn format_embedding_gemma_query(text: &str) -> String {
 }
 
 pub fn format_embedding_gemma_document(text: &str) -> String {
-    format!("title: none | text: {}", text.trim())
+    let trimmed = text.trim();
+    if trimmed.starts_with("title: ") && trimmed.contains(" | text: ") {
+        trimmed.to_string()
+    } else {
+        format!("title: none | text: {trimmed}")
+    }
+}
+
+pub fn format_embedding_gemma_titled_document(title: &str, text: &str) -> String {
+    let clean_title = title.trim();
+    let title_part = if clean_title.is_empty() {
+        "none"
+    } else {
+        clean_title
+    };
+    format!("title: {title_part} | text: {}", text.trim())
 }
 
 fn prepare_query_input(model: &str, text: &str) -> String {

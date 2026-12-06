@@ -67,7 +67,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_memories USING fts5(
     record_kind UNINDEXED,
     scope_uri UNINDEXED,
     content,
-    tokenize = 'unicode61'
+    tokenize = 'porter unicode61'
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
+    record_id UNINDEXED,
+    chunk_index UNINDEXED,
+    record_kind UNINDEXED,
+    scope_uri UNINDEXED,
+    content,
+    tokenize = 'porter unicode61'
 );
 
 CREATE TABLE IF NOT EXISTS memory_vectors (
@@ -81,6 +90,20 @@ CREATE TABLE IF NOT EXISTS memory_vectors (
 );
 
 CREATE INDEX IF NOT EXISTS idx_vectors_scope ON memory_vectors (scope_uri);
+
+CREATE TABLE IF NOT EXISTS memory_chunk_vectors (
+    record_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    record_kind TEXT NOT NULL,
+    scope_uri TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    dims INTEGER NOT NULL,
+    vector BLOB NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (record_id, chunk_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunk_vectors_scope ON memory_chunk_vectors (scope_uri);
 
 CREATE TABLE IF NOT EXISTS conversation_injections (
     conversation_id TEXT NOT NULL,
