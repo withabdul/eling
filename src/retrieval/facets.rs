@@ -157,7 +157,7 @@ fn split_case_insensitive(text: &str, sep_lower: &str) -> Option<Vec<String>> {
 fn clean_clause(clause: &str) -> String {
     let mut current = clause
         .trim()
-        .trim_matches(|c: char| matches!(c, ',' | ':' | ';' | '"' | '\'' | '(' | ')' | '?' | '.'))
+        .trim_matches([',', ':', ';', '"', '\'', '(', ')', '?', '.'])
         .trim()
         .to_string();
 
@@ -210,9 +210,8 @@ mod tests {
 
     #[test]
     fn decomposes_before_or_after_ordering_queries() {
-        let facets = extract_query_facets(
-            "Did I finish reading Dune before or after buying my road bike?",
-        );
+        let facets =
+            extract_query_facets("Did I finish reading Dune before or after buying my road bike?");
         assert_eq!(facets.len(), 2);
         assert!(facets[0].to_lowercase().contains("dune"));
         assert!(facets[1].to_lowercase().contains("road bike"));

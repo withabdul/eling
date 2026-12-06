@@ -313,8 +313,8 @@ fn extract_relative_windows(
             });
         }
     } else if lower.contains("this month") || lower.contains("bulan ini") {
-        if let Some(s) = NaiveDate::from_ymd_opt(now_dt.year(), now_dt.month(), 1)
-            .and_then(naive_to_utc)
+        if let Some(s) =
+            NaiveDate::from_ymd_opt(now_dt.year(), now_dt.month(), 1).and_then(naive_to_utc)
         {
             intent.windows.push(TemporalWindow {
                 start: s,

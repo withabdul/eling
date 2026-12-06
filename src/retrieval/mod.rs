@@ -503,8 +503,9 @@ impl<'a> HybridRetriever<'a> {
                         sub_signals.entry((id, kind)).or_default().dense_doc = score;
                         facet_has_dense = true;
                     }
-                    for (id, kind, max_s, top2_s) in
-                        self.store.search_chunk_vectors(fvec, scope_uri, sub_limit)?
+                    for (id, kind, max_s, top2_s) in self
+                        .store
+                        .search_chunk_vectors(fvec, scope_uri, sub_limit)?
                     {
                         let e = sub_signals.entry((id, kind)).or_default();
                         e.dense_chunk_max = max_s;

@@ -924,10 +924,8 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
 
     let retriever = HybridRetriever::new(&store, &NoopEmbedder);
 
-    let mut temporal_q = RecallQuery::new(
-        "When did I visit the dentist two weeks ago?",
-        scope.clone(),
-    );
+    let mut temporal_q =
+        RecallQuery::new("When did I visit the dentist two weeks ago?", scope.clone());
     temporal_q.as_of = Some("2023-05-20T12:00:00Z".to_string());
     let temporal_res = retriever.recall(&temporal_q)?;
     let top_temporal = temporal_res
@@ -943,7 +941,11 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
     );
     facet_q.as_of = Some("2023-05-20T12:00:00Z".to_string());
     let facet_res = retriever.recall(&facet_q)?;
-    let facet_ids: Vec<&str> = facet_res.raw_evidence.iter().map(|c| c.id.as_str()).collect();
+    let facet_ids: Vec<&str> = facet_res
+        .raw_evidence
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
     assert!(facet_ids.contains(&e_dentist.id.as_str()));
     assert!(facet_ids.contains(&e_seattle.id.as_str()));
 

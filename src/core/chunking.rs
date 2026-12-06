@@ -432,10 +432,12 @@ mod tests {
         let chunks = chunk_event_content(&session, Some("2023-05-20T14:30:00Z"));
         assert!(chunks.len() >= 3);
         assert!(chunks.iter().any(|c| c.is_user_digest));
+        assert!(chunks.iter().any(|c| c
+            .text
+            .contains("User (context): Can you recommend sci-fi books")));
         assert!(chunks
             .iter()
-            .any(|c| c.text.contains("User (context): Can you recommend sci-fi books")));
-        assert!(chunks.iter().any(|c| c.is_user_digest && c.text.contains("Milo")));
+            .any(|c| c.is_user_digest && c.text.contains("Milo")));
         assert!(chunks.iter().all(|c| c.title.contains("May 20, 2023")));
         assert!(chunks.iter().all(|c| c.fts_text.contains("Saturday")));
     }
