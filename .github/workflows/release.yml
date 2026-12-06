@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin_name: eling.exe
+            archive_ext: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin_name: eling
+            archive_ext: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bin_name: eling
+            archive_ext: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bin_name: eling
+            archive_ext: tar.gz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package Antigravity plugin bundle (Unix)
+        if: matrix.archive_ext == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist/eling/bin dist/eling/rules
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" dist/eling/bin/
+          cp plugin/plugin.json dist/eling/
+          cp plugin/hooks.unix.json dist/eling/hooks.json
+          cp plugin/mcp_config.unix.json dist/eling/mcp_config.json
+          cp plugin/rules/AGENTS.md dist/eling/rules/AGENTS.md
+          tar -czf "eling-${{ matrix.target }}.tar.gz" -C dist eling
+      - name: Package Antigravity plugin bundle (Windows)
+        if: matrix.archive_ext == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/eling/bin, dist/eling/rules | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" dist/eling/bin/
+          Copy-Item plugin/plugin.json dist/eling/
+          Copy-Item plugin/hooks.windows.json dist/eling/hooks.json
+          Copy-Item plugin/mcp_config.windows.json dist/eling/mcp_config.json
+          Copy-Item plugin/rules/AGENTS.md dist/eling/rules/AGENTS.md
+          Compress-Archive -Path dist/eling -DestinationPath "eling-${{ matrix.target }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eling-${{ matrix.target }}
+          path: eling-${{ matrix.target }}.${{ matrix.archive_ext }}
+
+  publish:
+    name: Create GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*

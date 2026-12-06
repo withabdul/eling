@@ -1,0 +1,37 @@
+{
+  "eling-memory": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": ".\\bin\\eling.exe hook session-start",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": ".\\bin\\eling.exe hook pre-invocation",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": ".\\bin\\eling.exe hook stop",
+        "timeout": 5
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".\\bin\\eling.exe hook post-tool-use",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

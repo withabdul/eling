@@ -1,0 +1,543 @@
+use serde_json::{json, Value};
+use std::io::{BufReader, Write};
+use tempfile::tempdir;
+
+use eling::consolidator::{ConsolidatorConfig, HeuristicConsolidator, SleepConsolidator};
+use eling::domain::{
+    CandidateKind, ItemStatus, ItemType, NewEvent, NewMemoryItem, RecallQuery, ScopeUri,
+    VerificationStatus,
+};
+use eling::embedder::{Embedder, NoopEmbedder};
+use eling::error::Result;
+use eling::fast_path::{detect_directive, execute_fast_path, FastPathDirective, FastPathOutcome};
+use eling::hooks::{
+    handle_post_tool_use, handle_pre_invocation, handle_stop, CommonHookInput, HookContext,
+    PostToolUseInput, PreInvocationInput, StopHookInput, ToolCallPayload,
+};
+use eling::mcp::McpServer;
+use eling::retrieval::HybridRetriever;
+use eling::store::MemoryStore;
+
+struct FakeSemanticEmbedder;
+
+impl FakeSemanticEmbedder {
+    fn encode(text: &str) -> Vec<f32> {
+        let lower = text.to_lowercase();
+        let mut vec = vec![0.01_f32; 4];
+        if lower.contains("database") || lower.contains("sqlite") || lower.contains("postgres") {
+            vec[0] = 1.0;
+        }
+        if lower.contains("auth") || lower.contains("oauth") || lower.contains("jwt") {
+            vec[1] = 1.0;
+        }
+        if lower.contains("deploy") || lower.contains("docker") || lower.contains("ci") {
+            vec[2] = 1.0;
+        }
+        if lower.contains("rust") || lower.contains("cargo") || lower.contains("clippy") {
+            vec[3] = 1.0;
+        }
+        vec
+    }
+}
+
+impl Embedder for FakeSemanticEmbedder {
+    fn model_name(&self) -> &str {
+        "fake-embeddinggemma-2"
+    }
+
+    fn embed_query(&self, text: &str) -> Result<Option<Vec<f32>>> {
+        Ok(Some(Self::encode(text)))
+    }
+
+    fn embed_documents(&self, texts: &[String]) -> Result<Vec<Option<Vec<f32>>>> {
+        Ok(texts.iter().map(|t| Some(Self::encode(t))).collect())
+    }
+}
+
+#[test]
+fn store_appends_verbatim_events_with_sha256_and_idempotency() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+
+    let first = store.append_event(NewEvent {
+        session_id: "sess-1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Use SQLite WAL mode for local persistence.".to_string(),
+        occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: Some("idem-1".to_string()),
+    })?;
+
+    let duplicate = store.append_event(NewEvent {
+        session_id: "sess-1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Use SQLite WAL mode for local persistence.".to_string(),
+        occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: Some("idem-1".to_string()),
+    })?;
+
+    assert_eq!(first.id, duplicate.id);
+    assert_eq!(first.seq_no, duplicate.seq_no);
+    assert_eq!(first.sha256.len(), 64);
+
+    let timeline = store.timeline(&scope, None, None, 10)?;
+    assert_eq!(timeline.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn store_enforces_verifier_gate_on_procedural_skills() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+
+    let unverified = store.insert_item(NewMemoryItem {
+        item_type: ItemType::ProceduralSkill,
+        scope_uri: scope.clone(),
+        content: "Run cargo test with --all-targets".to_string(),
+        source_event_ids: vec![],
+        valid_from: None,
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.9,
+        verification_status: VerificationStatus::Unverified,
+    });
+    assert!(unverified.is_err());
+
+    let verified = store.insert_item(NewMemoryItem {
+        item_type: ItemType::ProceduralSkill,
+        scope_uri: scope,
+        content: "Run cargo test with --all-targets".to_string(),
+        source_event_ids: vec![],
+        valid_from: None,
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.95,
+        verification_status: VerificationStatus::ToolVerified,
+    })?;
+    assert_eq!(verified.status, ItemStatus::Active);
+    Ok(())
+}
+
+#[test]
+fn store_resolves_supersedes_chain_and_repairs_stale_lineage() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+
+    let evt_old = store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Our API port is 8080".to_string(),
+        occurred_at: Some("2026-12-01T10:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+
+    let old_fact = store.insert_item(NewMemoryItem {
+        item_type: ItemType::SemanticFact,
+        scope_uri: scope.clone(),
+        content: "API port is 8080".to_string(),
+        source_event_ids: vec![evt_old.id.clone()],
+        valid_from: Some("2026-12-01T10:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.9,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+
+    let derived_note = store.insert_item(NewMemoryItem {
+        item_type: ItemType::EpisodicNote,
+        scope_uri: scope.clone(),
+        content: "Configure nginx upstream to localhost:8080".to_string(),
+        source_event_ids: vec![evt_old.id.clone()],
+        valid_from: Some("2026-12-01T10:05:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.8,
+        verification_status: VerificationStatus::Unverified,
+    })?;
+
+    let new_fact = store.insert_item(NewMemoryItem {
+        item_type: ItemType::SemanticFact,
+        scope_uri: scope,
+        content: "API port is 9090".to_string(),
+        source_event_ids: vec![],
+        valid_from: Some("2026-12-05T10:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: Some(old_fact.id.clone()),
+        confidence: 1.0,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+
+    let repaired = store.repair_stale_descendants(&evt_old.id)?;
+    assert_eq!(repaired, 1);
+
+    let fetched_old = store.get_item(&old_fact.id)?.expect("old item exists");
+    let fetched_derived = store
+        .get_item(&derived_note.id)?
+        .expect("derived item exists");
+    let fetched_new = store.get_item(&new_fact.id)?.expect("new item exists");
+
+    assert_eq!(fetched_old.status, ItemStatus::Superseded);
+    assert_eq!(fetched_old.valid_to.as_deref(), Some("2026-12-05T10:00:00Z"));
+    assert_eq!(fetched_derived.status, ItemStatus::Superseded);
+    assert_eq!(fetched_new.status, ItemStatus::Active);
+    Ok(())
+}
+
+#[test]
+fn hybrid_rrf_fuses_fts_and_dense_vectors_with_scope_isolation() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope_alpha = ScopeUri::parse("user:me/proj:alpha")?;
+    let scope_beta = ScopeUri::parse("user:me/proj:beta")?;
+
+    let evt_alpha = store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope_alpha.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Use OAuth with JWT tokens for mobile sessions".to_string(),
+        occurred_at: Some("2026-12-05T09:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+    store.upsert_vector(
+        &evt_alpha.id,
+        CandidateKind::RawEvent,
+        &scope_alpha,
+        FakeSemanticEmbedder.model_name(),
+        &FakeSemanticEmbedder::encode(&evt_alpha.content_raw),
+    )?;
+
+    let evt_beta = store.append_event(NewEvent {
+        session_id: "s2".to_string(),
+        scope_uri: scope_beta.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Beta auth secret uses OAuth hardware keys".to_string(),
+        occurred_at: Some("2026-12-05T09:05:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+    store.upsert_vector(
+        &evt_beta.id,
+        CandidateKind::RawEvent,
+        &scope_beta,
+        FakeSemanticEmbedder.model_name(),
+        &FakeSemanticEmbedder::encode(&evt_beta.content_raw),
+    )?;
+
+    let retriever = HybridRetriever::new(&store, &FakeSemanticEmbedder);
+    let result = retriever.recall(&RecallQuery::new("auth", scope_alpha))?;
+
+    assert_eq!(result.raw_evidence.len(), 1);
+    assert_eq!(result.raw_evidence[0].id, evt_alpha.id);
+    assert!(result
+        .raw_evidence
+        .iter()
+        .all(|c| !c.content.contains("Beta auth secret")));
+    Ok(())
+}
+
+#[test]
+fn delta_injection_deduplicates_across_conversation_turns() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+
+    store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Rust clippy runs in GitHub CI with warnings denied".to_string(),
+        occurred_at: Some("2026-12-05T10:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "EmbeddingGemma 2 supports 768d Matryoshka vectors".to_string(),
+        occurred_at: Some("2026-12-05T11:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+
+    let retriever = HybridRetriever::new(&store, &NoopEmbedder);
+
+    let mut q1 = RecallQuery::new("clippy GitHub", scope.clone());
+    q1.conversation_id = Some("conv-42".to_string());
+    let turn1 = retriever.recall_and_record_delta(&q1)?;
+    assert_eq!(turn1.raw_evidence.len(), 1);
+
+    let turn2 = retriever.recall_and_record_delta(&q1)?;
+    assert!(turn2.raw_evidence.is_empty());
+    assert!(turn2.distilled_notes.is_empty());
+
+    let mut q3 = RecallQuery::new("EmbeddingGemma Matryoshka", scope);
+    q3.conversation_id = Some("conv-42".to_string());
+    let turn3 = retriever.recall_and_record_delta(&q3)?;
+    assert_eq!(turn3.raw_evidence.len(), 1);
+    assert!(turn3.raw_evidence[0].content.contains("EmbeddingGemma"));
+    Ok(())
+}
+
+#[test]
+fn fast_path_handles_multilingual_remember_forget_and_syncs_rules_md() -> Result<()> {
+    let dir = tempdir()?;
+    let rules_path = dir.path().join("rules").join("AGENTS.md");
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+
+    assert_eq!(
+        detect_directive("Remember when we deployed yesterday?"),
+        FastPathDirective::None
+    );
+
+    let outcome = execute_fast_path(
+        &store,
+        &scope,
+        "s1",
+        "Always run builds on GitHub CI instead of local machine",
+        Some(&rules_path),
+    )?;
+    assert!(matches!(outcome, FastPathOutcome::Remembered { .. }));
+
+    let rules_content = std::fs::read_to_string(&rules_path)?;
+    assert!(rules_content.contains("Always run builds on GitHub CI"));
+    assert!(rules_content.len() <= 20_000);
+
+    let forget_outcome = execute_fast_path(
+        &store,
+        &scope,
+        "s1",
+        "Lupakan GitHub CI",
+        Some(&rules_path),
+    )?;
+    assert!(matches!(forget_outcome, FastPathOutcome::Forgotten { .. }));
+
+    let updated_rules = std::fs::read_to_string(&rules_path)?;
+    assert!(!updated_rules.contains("GitHub CI"));
+    Ok(())
+}
+
+#[test]
+fn sleep_consolidator_respects_lease_lock_and_backfills_vectors() -> Result<()> {
+    let dir = tempdir()?;
+    let rules_path = dir.path().join("AGENTS.md");
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+
+    store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "ok".to_string(),
+        occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Yesterday we switched to Rust for the SQLite memory engine".to_string(),
+        occurred_at: Some("2026-12-06T08:05:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+
+    assert!(store.try_acquire_lease("sleep_consolidator", 9999, 120, |_| true)?);
+
+    let config = ConsolidatorConfig::new(scope.clone(), Some(rules_path.clone()));
+    let consolidator = SleepConsolidator::new(
+        &store,
+        &HeuristicConsolidator,
+        &FakeSemanticEmbedder,
+        config,
+    );
+
+    let blocked = consolidator.run_once(1001, |_| true)?;
+    assert!(!blocked.acquired_lease);
+    assert_eq!(blocked.events_processed, 0);
+
+    let recovered = consolidator.run_once(1001, |pid| pid != 9999)?;
+    assert!(recovered.acquired_lease);
+    assert_eq!(recovered.events_processed, 2);
+    assert_eq!(recovered.items_created, 1);
+    assert!(recovered.vectors_backfilled >= 2);
+    assert!(recovered.rules_synced);
+    assert_eq!(store.unconsolidated_token_count()?, 0);
+
+    let facts = store.list_active_items_by_type(&scope, ItemType::SemanticFact, 10)?;
+    assert_eq!(facts.len(), 1);
+    assert!(facts[0].content.contains("[ref:yesterday=2026-12-05]"));
+    Ok(())
+}
+
+#[test]
+fn hooks_handle_pre_invocation_stop_transcript_cursor_and_post_tool_use() -> Result<()> {
+    let dir = tempdir()?;
+    let db_path = dir.path().join("memory.db");
+    let rules_path = dir.path().join("AGENTS.md");
+    let transcript_path = dir.path().join("transcript.jsonl");
+
+    let store = MemoryStore::open(&db_path)?;
+    let mut ctx = HookContext::new(db_path, Some(rules_path));
+    ctx.spawn_sleep = false;
+
+    {
+        let mut f = std::fs::File::create(&transcript_path)?;
+        writeln!(
+            f,
+            r#"{{"role":"user","content":"We chose SQLite FTS5 for sub-millisecond BM25 recall","timestamp":"2026-12-06T09:00:00Z"}}"#
+        )?;
+        writeln!(
+            f,
+            r#"{{"role":"assistant","content":"Configured SQLite FTS5 with unicode61 tokenizer","timestamp":"2026-12-06T09:00:05Z"}}"#
+        )?;
+    }
+
+    let common = CommonHookInput {
+        conversation_id: Some("conv-hook-1".to_string()),
+        workspace_paths: Some(vec!["D:/withabdul/projects/eling".to_string()]),
+        transcript_path: Some(transcript_path.to_string_lossy().to_string()),
+        last_user_input: Some("Which index handles BM25 recall?".to_string()),
+        ..CommonHookInput::default()
+    };
+
+    let stop_out = handle_stop(
+        &store,
+        &StopHookInput {
+            common: common.clone(),
+            termination_reason: Some("NO_TOOL_CALL".to_string()),
+            ..StopHookInput::default()
+        },
+        &ctx,
+        None,
+    )?;
+    assert_eq!(stop_out.decision, "stop");
+
+    let scope = ScopeUri::default_personal("eling");
+    assert_eq!(store.timeline(&scope, None, None, 10)?.len(), 2);
+
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript_path)?;
+        writeln!(
+            f,
+            r#"{{"role":"user","content":"Also use Matryoshka 256d vectors","timestamp":"2026-12-06T09:01:00Z"}}"#
+        )?;
+    }
+
+    let _ = handle_stop(
+        &store,
+        &StopHookInput {
+            common: common.clone(),
+            termination_reason: Some("NO_TOOL_CALL".to_string()),
+            ..StopHookInput::default()
+        },
+        &ctx,
+        None,
+    )?;
+    assert_eq!(store.timeline(&scope, None, None, 10)?.len(), 3);
+
+    let pre_out = handle_pre_invocation(
+        &store,
+        &NoopEmbedder,
+        &PreInvocationInput {
+            common: common.clone(),
+            invocation_num: Some(1),
+            initial_num_steps: Some(1),
+        },
+        &ctx,
+        None,
+    )?;
+    assert_eq!(pre_out.inject_steps.len(), 1);
+    assert!(pre_out.inject_steps[0]
+        .system_message
+        .system_message
+        .contains("SQLite FTS5"));
+
+    let _ = handle_post_tool_use(
+        &store,
+        &PostToolUseInput {
+            common,
+            tool_call: Some(ToolCallPayload {
+                id: Some("toolu_99".to_string()),
+                name: Some("run_command".to_string()),
+                args: Some(json!({"CommandLine": "cargo test --all-targets"})),
+            }),
+            step_idx: Some(4),
+            error: Some(String::new()),
+        },
+        None,
+    )?;
+
+    let events = store.timeline(&scope, None, None, 10)?;
+    assert!(events
+        .iter()
+        .any(|e| e.verification_status == VerificationStatus::ToolVerified));
+    Ok(())
+}
+
+#[test]
+fn mcp_stdio_protocol_serves_initialize_list_and_three_tools() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Project eling stores SQLite WAL database in PLUGIN_DATA".to_string(),
+        occurred_at: Some("2026-12-06T10:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+
+    let server = McpServer::new(&store, &NoopEmbedder, scope, None);
+    let requests = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"PLUGIN_DATA"}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_timeline","arguments":{"limit":5}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"memory_forget","arguments":{"query":"PLUGIN_DATA"}}}),
+    ];
+    let mut input_str = String::new();
+    for req in requests {
+        input_str.push_str(&req.to_string());
+        input_str.push('\n');
+    }
+
+    let mut output_buf: Vec<u8> = Vec::new();
+    server.serve_stdio(BufReader::new(input_str.as_bytes()), &mut output_buf)?;
+
+    let output_text = String::from_utf8_lossy(&output_buf);
+    let responses: Vec<Value> = output_text
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid json response"))
+        .collect();
+
+    assert_eq!(responses.len(), 5);
+    assert_eq!(responses[0]["result"]["serverInfo"]["name"], "eling");
+    assert_eq!(
+        responses[1]["result"]["tools"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert!(responses[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("PLUGIN_DATA"));
+    assert!(responses[3]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("MEMORY TIMELINE"));
+    assert!(responses[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("deleted_events=1"));
+    Ok(())
+}

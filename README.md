@@ -1,0 +1,35 @@
+# eling
+
+Local-first, low-infra high-recall AI memory engine and native Antigravity plugin written in Rust.
+
+## Core Architecture
+
+- **Zero-LLM Write Path (`L0`)**: Immutable verbatim SQLite (`WAL`) event ledger with monotonic `seq_no`, ISO-8601 `occurred_at`, SHA-256 hashes, `scope_uri`, and `verification_status`.
+- **Hybrid Local Recall + RRF**: Combines SQLite `FTS5` BM25 and local dense vectors (EmbeddingGemma 2 via Ollama/OpenAI-compatible endpoint or optional `--features local-onnx` `fastembed` EmbeddingGemma 300M Q4) with Reciprocal Rank Fusion ($k=60$), mandatory `scope_uri` pre-filtering, temporal `as_of` support, and read-time deduplication.
+- **Presentation Engineering + Delta Injection**: Renders static `[STANDING RULES]` in `rules/AGENTS.md` (<180 lines, <20 KB) for prefix caching, injects only newly relevant evidence per `conversationId` in `PreInvocation`, sorts evidence chronologically ascending, surfaces `CONTESTED` claims explicitly, and appends an abstention guardrail.
+- **Fast-Path Directives (EN + ID)**: Immediate rule capture (`remember/always/never/ingat/selalu/jangan`) and complete hard-scrub unlearning (`forget/delete/lupakan/hapus`) across `memory_events`, `memory_items` (including lineage repair), `FTS5`, vectors, links, and `rules/AGENTS.md`.
+- **Ephemeral One-Shot Sleep Consolidator**: Detached worker guarded by a SQLite TTL+PID lease lock that processes unconsolidated events, anchors relative dates to ISO-8601, enforces verifier-gated `procedural_skill` promotion, links `supersedes_id`, repairs stale descendants, backfills embeddings, syncs `rules/AGENTS.md`, and exits `0`.
+- **Escape-Hatch MCP Server**: Minimal stdio JSON-RPC 2.0 server exposing `memory_search`, `memory_timeline`, and `memory_forget`.
+
+## Configuration (Environment Variables)
+
+| Variable | Default | Description |
+|---|---|---|
+| `ELING_DB_PATH` | `$PLUGIN_DATA/memory.db` or `./eling.db` | SQLite database path |
+| `ELING_RULES_PATH` | `$PLUGIN_ROOT/rules/AGENTS.md` | Auto-generated standing rules file |
+| `ELING_SCOPE_URI` | Auto-derived `user:me/proj:<cwd>` | Scope URI override |
+| `ELING_EMBED_PROVIDER` | `none` | `ollama`, `openai`, `onnx` (with `local-onnx` feature), or `none` |
+| `ELING_EMBED_MODEL` | `embeddinggemma-2` | Embedding model name |
+| `ELING_EMBED_URL` | `http://127.0.0.1:11434` | Ollama or OpenAI-compatible base URL |
+| `ELING_EMBED_DIMS` | unset (full) | Optional Matryoshka truncation (e.g. `256`, `512`, `768`) |
+| `ELING_EMBED_TIMEOUT_MS` | `150` (hook) | Fail-open timeout budget for embeddings |
+| `ELING_LLM_PROVIDER` | `heuristic` | `gemini`, `openai`, or `heuristic` (zero-API fallback) |
+| `ELING_LLM_MODEL` | `gemini-2.5-flash-lite` / `gpt-4o-mini` | Sleep consolidator model |
+| `ELING_LLM_API_KEY` | unset (falls back to `GEMINI_API_KEY` / `OPENAI_API_KEY`) | API key for sleep consolidator |
+| `ELING_SLEEP_WATERMARK_TOKENS` | `15000` | Unconsolidated token threshold to trigger detached sleep |
+
+## CI/CD & Antigravity Plugin Installation
+
+1. Push this repository to GitHub — `.github/workflows/ci.yml` runs Clippy (`-D warnings`), unit/integration tests, and the mini evaluation harness across Linux, Windows, and macOS.
+2. Tag a release (e.g. `git tag v0.1.0 && git push --tags`) or trigger `Release` manually in GitHub Actions to build platform binaries and packaged plugin archives (`eling-<target>.zip` / `.tar.gz`).
+3. Extract the packaged `eling/` directory directly into `~/.gemini/config/plugins/eling/`.

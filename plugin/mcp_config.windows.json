@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "eling": {
+      "command": ".\\bin\\eling.exe",
+      "args": ["mcp"]
+    }
+  }
+}
