@@ -183,8 +183,12 @@ pub fn fold_episodic_notes(store: &MemoryStore) -> Result<usize> {
             }
 
             let joined = snippets.join(" ; ");
-            let mut folded_content =
-                format!("[Folded {} notes on {}] {}", cluster_items.len(), day_key, joined);
+            let mut folded_content = format!(
+                "[Folded {} notes on {}] {}",
+                cluster_items.len(),
+                day_key,
+                joined
+            );
             if folded_content.chars().count() > FOLD_CONTENT_MAX_CHARS {
                 folded_content = folded_content
                     .chars()

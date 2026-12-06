@@ -45,9 +45,9 @@ impl<'a> HybridRetriever<'a> {
                 .search_vectors(qvec, &query.scope_uri, candidate_pool)?,
             None => Vec::new(),
         };
-        let entity_hits = self
-            .store
-            .search_by_entities(&query.text, &query.scope_uri, candidate_pool)?;
+        let entity_hits =
+            self.store
+                .search_by_entities(&query.text, &query.scope_uri, candidate_pool)?;
 
         let mut fused: HashMap<(String, CandidateKind), f64> = HashMap::new();
         for (rank, (id, kind, _)) in fts_hits.iter().enumerate() {
@@ -66,9 +66,9 @@ impl<'a> HybridRetriever<'a> {
         let top_score = fused.values().copied().fold(0.0_f64, f64::max);
         if fts_hits.is_empty() || top_score < SQE_TOP_SCORE_THRESHOLD {
             if let Some(expanded) = expand_query_terms(&query.text) {
-                let sqe_hits = self
-                    .store
-                    .search_fts(&expanded, &query.scope_uri, candidate_pool)?;
+                let sqe_hits =
+                    self.store
+                        .search_fts(&expanded, &query.scope_uri, candidate_pool)?;
                 for (rank, (id, kind, _)) in sqe_hits.iter().enumerate() {
                     let entry = fused.entry((id.clone(), *kind)).or_insert(0.0);
                     *entry += SQE_RRF_WEIGHT / (RRF_K + (rank as f64) + 1.0);
@@ -84,7 +84,9 @@ impl<'a> HybridRetriever<'a> {
                 query.limit.max(4),
             )?;
             for (rank, evt) in literal_hits.iter().enumerate() {
-                let entry = fused.entry((evt.id.clone(), CandidateKind::RawEvent)).or_insert(0.0);
+                let entry = fused
+                    .entry((evt.id.clone(), CandidateKind::RawEvent))
+                    .or_insert(0.0);
                 *entry += 1.0 / (RRF_K + (rank as f64) + 1.0);
             }
         }
@@ -250,8 +252,7 @@ impl<'a> HybridRetriever<'a> {
             new_injected_ids.push(c.id.clone());
         }
 
-        let included_raw_ids: HashSet<String> =
-            raw_evidence.iter().map(|c| c.id.clone()).collect();
+        let included_raw_ids: HashSet<String> = raw_evidence.iter().map(|c| c.id.clone()).collect();
         let recent_turns = if query.recent_turns_limit > 0 {
             self.store
                 .recent_events(&query.scope_uri, query.recent_turns_limit + 4)?

@@ -728,7 +728,9 @@ fn sleep_folds_same_day_episodic_notes_and_decays_stale_items() -> Result<()> {
 
     let active_notes = store.list_active_items_by_type(&scope, ItemType::EpisodicNote, 10)?;
     assert_eq!(active_notes.len(), 1);
-    assert!(active_notes[0].content.contains("[Folded 2 notes on 2026-12-06]"));
+    assert!(active_notes[0]
+        .content
+        .contains("[Folded 2 notes on 2026-12-06]"));
     assert!(active_notes[0].source_event_ids.contains(&e1.id));
     assert!(active_notes[0].source_event_ids.contains(&e2.id));
 
@@ -758,7 +760,10 @@ fn sleep_folds_same_day_episodic_notes_and_decays_stale_items() -> Result<()> {
     let decayed = store.decay_stale_items("2099-01-01T00:00:00Z", 0.85, 0.35)?;
     assert!(decayed >= 1);
     assert_eq!(
-        store.get_item(&unverified_note.id)?.expect("note exists").status,
+        store
+            .get_item(&unverified_note.id)?
+            .expect("note exists")
+            .status,
         ItemStatus::Superseded
     );
     assert_eq!(

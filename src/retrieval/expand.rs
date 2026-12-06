@@ -1,14 +1,44 @@
 use std::collections::HashSet;
 
 const SYNONYM_GROUPS: &[&[&str]] = &[
-    &["database", "db", "sqlite", "postgres", "postgresql", "cockroachdb"],
+    &[
+        "database",
+        "db",
+        "sqlite",
+        "postgres",
+        "postgresql",
+        "cockroachdb",
+    ],
     &["auth", "oauth", "jwt", "login", "token", "session"],
-    &["deploy", "deployment", "release", "ci", "build", "staging", "production"],
-    &["error", "failure", "failed", "bug", "crash", "gagal", "kesalahan"],
+    &[
+        "deploy",
+        "deployment",
+        "release",
+        "ci",
+        "build",
+        "staging",
+        "production",
+    ],
+    &[
+        "error",
+        "failure",
+        "failed",
+        "bug",
+        "crash",
+        "gagal",
+        "kesalahan",
+    ],
     &["rule", "rules", "aturan", "prefer", "preference", "suka"],
     &["port", "host", "endpoint", "url", "upstream", "proxy"],
     &["test", "tests", "clippy", "lint", "check", "verify"],
-    &["vector", "embedding", "semantic", "onnx", "ollama", "matryoshka"],
+    &[
+        "vector",
+        "embedding",
+        "semantic",
+        "onnx",
+        "ollama",
+        "matryoshka",
+    ],
     &["theme", "dark", "light", "editor", "keybindings"],
     &["region", "cluster", "singapore", "tokyo", "server"],
 ];

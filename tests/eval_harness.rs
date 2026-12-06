@@ -328,16 +328,43 @@ fn eval_50_longmemeval_style_suite() -> Result<()> {
     let mut passed_cases = 0usize;
 
     let literal_cases = [
-        ("ERR_WAL_BUSY_901", "Hit ERR_WAL_BUSY_901 during concurrent checkpoint"),
-        ("src/http/embedder.rs", "Updated timeout logic in src/http/embedder.rs"),
-        ("0xDEADBEEF", "Panic dumped marker 0xDEADBEEF on worker thread"),
-        ("ECONNREFUSED:11434", "Ollama returned ECONNREFUSED:11434 when offline"),
-        ("SIGUSR2_FLUSH", "Daemon listens to SIGUSR2_FLUSH for WAL sync"),
-        ("--features local-onnx", "CI checks cargo build --features local-onnx"),
-        ("ELING_EMBED_DIMS=256", "Set ELING_EMBED_DIMS=256 for fast Matryoshka"),
-        ("sqlite_fts5_unicode61", "Tokenizer profile sqlite_fts5_unicode61 active"),
+        (
+            "ERR_WAL_BUSY_901",
+            "Hit ERR_WAL_BUSY_901 during concurrent checkpoint",
+        ),
+        (
+            "src/http/embedder.rs",
+            "Updated timeout logic in src/http/embedder.rs",
+        ),
+        (
+            "0xDEADBEEF",
+            "Panic dumped marker 0xDEADBEEF on worker thread",
+        ),
+        (
+            "ECONNREFUSED:11434",
+            "Ollama returned ECONNREFUSED:11434 when offline",
+        ),
+        (
+            "SIGUSR2_FLUSH",
+            "Daemon listens to SIGUSR2_FLUSH for WAL sync",
+        ),
+        (
+            "--features local-onnx",
+            "CI checks cargo build --features local-onnx",
+        ),
+        (
+            "ELING_EMBED_DIMS=256",
+            "Set ELING_EMBED_DIMS=256 for fast Matryoshka",
+        ),
+        (
+            "sqlite_fts5_unicode61",
+            "Tokenizer profile sqlite_fts5_unicode61 active",
+        ),
         ("TLS_CERT_PIN_V3", "Rotated gateway pin to TLS_CERT_PIN_V3"),
-        ("HOOK_EXIT_CODE_0", "Fail-open contract enforces HOOK_EXIT_CODE_0"),
+        (
+            "HOOK_EXIT_CODE_0",
+            "Fail-open contract enforces HOOK_EXIT_CODE_0",
+        ),
     ];
     for (idx, (_, raw)) in literal_cases.iter().enumerate() {
         store.append_event(NewEvent {
