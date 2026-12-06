@@ -317,9 +317,8 @@ pub fn render_standing_rules_markdown(rules: &[MemoryItem]) -> String {
     let header = "# Eling Standing Rules\n\n\
                   Auto-generated active user rules and preferences. Follow these rules unless overridden by a newer explicit directive.\n\n";
     let mut output = String::from(header);
-    let mut line_count = header.lines().count();
 
-    for rule in rules {
+    for (line_count, rule) in (header.lines().count()..).zip(rules.iter()) {
         let cleaned = rule.content.replace(['\r', '\n'], " ");
         let entry = format!(
             "- [{} | {}] {}\n",
@@ -334,7 +333,6 @@ pub fn render_standing_rules_markdown(rules: &[MemoryItem]) -> String {
             break;
         }
         output.push_str(&entry);
-        line_count += 1;
     }
 
     output

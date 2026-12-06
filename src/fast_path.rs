@@ -158,7 +158,7 @@ pub fn execute_fast_path(
                 verification_status: VerificationStatus::UserConfirmed,
                 idempotency_key: None,
             })?;
-            store.mark_events_consolidated(&[event.id.clone()], &now_iso8601())?;
+            store.mark_events_consolidated(std::slice::from_ref(&event.id), &now_iso8601())?;
 
             let superseded_id = find_supersede_candidate(store, scope_uri, item_type, &content)?;
             let item = store.insert_item(NewMemoryItem {
