@@ -163,7 +163,10 @@ fn extract_comma_choice_facets(trimmed: &str) -> Option<Vec<String>> {
     }
 
     let prefix = stem_words.join(" ");
-    Some(vec![format!("{prefix} {opt_a}"), format!("{prefix} {opt_b}")])
+    Some(vec![
+        format!("{prefix} {opt_a}"),
+        format!("{prefix} {opt_b}"),
+    ])
 }
 
 fn split_case_insensitive(text: &str, sep_lower: &str) -> Option<Vec<String>> {

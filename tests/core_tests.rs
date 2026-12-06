@@ -870,9 +870,12 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
          Assistant: {filler}\n\
          User: Pike Place was crowded."
     );
-    let old_dentist_session = "[2023-01-10T10:00:00Z]\n\
-         User: I visited the dentist for a routine cleaning.\n\
-         Assistant: Glad to hear that went well.";
+    let old_dentist_session = format!(
+        "[2023-01-10T10:00:00Z]\n\
+         User: I visited the dentist downtown for a routine cleaning.\n\
+         Assistant: {filler}\n\
+         User: Glad to hear that went well."
+    );
 
     let e_dentist = store.append_event(NewEvent {
         session_id: "sess-dentist-may".to_string(),
@@ -896,7 +899,7 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
         session_id: "sess-dentist-jan".to_string(),
         scope_uri: scope.clone(),
         author_id: "session".to_string(),
-        content_raw: old_dentist_session.to_string(),
+        content_raw: old_dentist_session,
         occurred_at: Some("2023-01-10T10:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
         idempotency_key: None,
