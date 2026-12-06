@@ -1,5 +1,12 @@
 # eling
 
+[![CI](https://github.com/withabdul/eling/actions/workflows/ci.yml/badge.svg)](https://github.com/withabdul/eling/actions/workflows/ci.yml)
+[![LongMemEval CI](https://github.com/withabdul/eling/actions/workflows/benchmark.yml/badge.svg)](https://github.com/withabdul/eling/actions/workflows/benchmark.yml)
+[![Release](https://img.shields.io/github/v/release/withabdul/eling?label=release)](https://github.com/withabdul/eling/releases)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg?logo=rust)](https://www.rust-lang.org)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![LongMemEval-S R@5](https://img.shields.io/badge/LongMemEval--S%20R%405-99.6%25%20%280--LLM%29-brightgreen)](docs/benchmarks/longmemeval/RESULTS.md)
+
 > **Local-first, high-recall long-term memory engine and Antigravity plugin for AI coding agents — built in Rust as a single SQLite-backed binary.**
 
 *Eling* (Javanese for *"to remember / stay mindful"*) gives personal AI assistants and coding agents reliable long-term memory without cloud lock-in, heavy vector databases, or expensive per-message LLM write calls.
@@ -38,6 +45,51 @@ flowchart TD
     FTS & VEC & GRAPH & L1 --> RRF
     Rules & RRF --> Render["Chronological Context Renderer\nStanding Rules -> Evidence -> Contested -> Recent -> Guardrail"]
 ```
+
+---
+
+## Benchmarks & Provider Comparison
+
+### Architecture & Trade-offs
+
+| Capability | **eling** | **MemPalace** | **Mem0 (OSS / Platform)** | **Supermemory** |
+|---|---|---|---|---|
+| **Runtime & Packaging** | Single Rust binary | Python package | Python / JS SDK + Cloud Platform | Hosted Memory API (+ self-hostable stack) |
+| **Storage Backend** | Single local SQLite (`WAL` + `FTS5` + vectors + graph) | Local ChromaDB vector store | Vector DB (e.g. Qdrant) + optional graph DB | Managed cloud storage & hybrid index |
+| **Write-Path LLM Calls** | **None (`$0`, <5 ms)** — verbatim L0 ledger | **None (`$0`)** — raw verbatim text | **Yes** — LLM fact extraction per ingest | **Yes** — LLM chunking & atomic memory extraction |
+| **Retrieval Pipeline** | FTS5 BM25 + Local Embeddings + Entity Graph + RRF + SQE + Literal Grep | ChromaDB dense vectors + hybrid heuristics (+ optional LLM reranker) | Semantic + BM25 + Entity + Temporal rank fusion | Semantic + hybrid search injecting raw source chunks |
+| **Fully Offline / Zero-API** | **Yes** (FTS-only or local `embeddinggemma-2` / ONNX) | **Yes** (Raw / Hybrid modes) | Partial (requires local LLM + embedder + vector DB) | Cloud-first API |
+| **Hard-Scrub Unlearning** | **Transactional scrub** across L0, L1, FTS5, vectors, graph, `AGENTS.md` | Delete / re-index | API delete | Versioning (`updates`/`extends`/`derives`) + delete |
+| **Coding Agent Integration** | Native Antigravity hooks + MCP server + `rules/AGENTS.md` | MCP server + CLI | SDK + MCP integrations | API + SDK + MCP |
+| **License** | MIT | MIT | Apache-2.0 (OSS) / Proprietary (Platform v3) | MIT (OSS repo) / Managed SaaS |
+
+### LongMemEval-S (500 Questions)
+
+> **Methodology Note:** Retrieval recall (`R@K`) and end-to-end QA accuracy are **different metrics** and must not be mixed in the same column. Retrieval recall measures whether ground-truth evidence session(s) appear in the top-`K` retrieved results (deterministic, zero-LLM). End-to-end QA accuracy additionally runs an answering LLM and an LLM-as-judge. All competitor figures below are cited verbatim from each provider's official published benchmarks.
+
+#### 1. Retrieval-Only Recall (Apples-to-Apples, LongMemEval-S)
+
+| System & Mode | Eval Scope | `recall_any@5` (`R@5`) | `recall_any@10` (`R@10`) | `strict_all@5` | `strict_all@10` | `NDCG@10` | LLM Required | Source |
+|---|---|---:|---:|---:|---:|---:|---|---|
+| **eling — Hybrid (`embeddinggemma-2`)** | Full 500 | **99.6%** | **99.8%** | **94.6%** | **98.4%** | **0.966** | **None (`$0`)** | [RESULTS.md](docs/benchmarks/longmemeval/RESULTS.md) |
+| **eling — FTS-Only (Zero-Embedding)** | Full 500 | **98.0%** | **98.8%** | **85.2%** | **91.6%** | **0.918** | **None (`$0`)** | [fts-only-summary.json](docs/benchmarks/longmemeval/receipts/fts-only-summary.json) |
+| **MemPalace — Raw (ChromaDB)** | Full 500 | 96.6% | 98.2% | — | — | 0.889 | None (`$0`) | [MemPalace BENCHMARKS.md](https://github.com/MemPalace/mempalace/blob/main/benchmarks/BENCHMARKS.md) |
+| **MemPalace — Hybrid v4 (clean)** | Held-out 450 | 98.4% | 99.8% | — | — | 0.938 | None (`$0`) | [MemPalace BENCHMARKS.md](https://github.com/MemPalace/mempalace/blob/main/benchmarks/BENCHMARKS.md) |
+| **MemPalace — Hybrid v3 + Rerank** | Full 500 | 99.4% | 99.6% | — | — | 0.975 | Claude Haiku (`~$0.001/q`) | [MemPalace BENCHMARKS.md](https://github.com/MemPalace/mempalace/blob/main/benchmarks/BENCHMARKS.md) |
+
+- `eling` Hybrid (`embeddinggemma-2` GGUF Q4_K_XL, full dims, `sleep=false`) achieves **`0 misses@50`** (`100.0% strict_all@50`), `97.7% coverage@5`, and `99.2% coverage@10` with zero LLM calls at write or query time.
+- `eling` FTS-Only runs all 500 cases in **42.2 s** with zero embeddings, zero GPU, and zero API keys.
+- Per-category breakdown and reproducible JSON/JSONL receipts live in [`docs/benchmarks/longmemeval/RESULTS.md`](docs/benchmarks/longmemeval/RESULTS.md) ([`hybrid-summary.json`](docs/benchmarks/longmemeval/receipts/hybrid-summary.json), [`fts-only-summary.json`](docs/benchmarks/longmemeval/receipts/fts-only-summary.json)).
+
+#### 2. End-to-End QA Accuracy (LLM-as-Judge, Official Provider Reports)
+
+| Provider & Setup | Overall QA Score | Retrieval Depth / Context | Answerer & Judge | Notes & Source |
+|---|---:|---|---|---|
+| **Mem0 Platform v3 (Managed)** | **94.8%** (`top_50`) / **94.4%** (`top_200`) | Top 50–200 (~6,787 mean tokens/query) | Production stack (LLM judge, ±1 pt) | Managed cloud pipeline; [Mem0 Docs](https://docs.mem0.ai/core-concepts/memory-evaluation) · [mem0ai/memory-benchmarks](https://github.com/mem0ai/memory-benchmarks) |
+| **Mem0 OSS (Self-Hosted)** | **88.6% – 91.0%** | Qdrant + Qwen 600M embedder | GPT-5 answerer & judge (extraction: Gemma 4 31B / Llama 4 Maverick / GPT-OSS-120B / GPT-5) | Self-hosted OSS pipeline; [mem0ai/memory-benchmarks](https://github.com/mem0ai/memory-benchmarks) |
+| **Supermemory (Public API, Nov 2026)** | **94.0%** (`94.2%` untuned) | 30 hybrid results (~5,012 tokens/query, 488 ms median search) | Claude Sonnet 5.5 answerer, `gpt-4o-2024-08-06` judge | Latest public API run; [supermemory.ai/research/runs/longmemeval](https://supermemory.ai/research/runs/longmemeval/) |
+| **Supermemory (LongMemBench, May 2026)** | **85.2%** (Gemini 3 Pro) / **84.6%** (GPT-5) / **97%** (R@20 agg., GPT-4o) | Recall@20 with aggregation | GPT-4o / GPT-5 / Gemini 3 Pro, `gpt-4o` judge | Earlier evaluation report; [supermemory.ai/research/longmembench](https://supermemory.ai/research/longmembench/) |
+| **eling** | *Pending (Retrieval-only evaluated)* | Local SQLite hybrid (`top_k=5..50`) | Deterministic zero-LLM retrieval only so far | End-to-end LLM-judge harness planned on top of [RESULTS.md](docs/benchmarks/longmemeval/RESULTS.md) |
 
 ---
 
@@ -197,6 +249,7 @@ tests/
 ## CI/CD & Releases
 
 - **Continuous Integration** (`.github/workflows/ci.yml`): Runs `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, unit/integration/eval tests across `ubuntu-latest`, `windows-latest`, and `macos-latest`, plus `--features local-onnx` compilation checks.
+- **LongMemEval Benchmark Workflow** (`.github/workflows/benchmark.yml`): Manual `workflow_dispatch` benchmark runner supporting sharded `hybrid` (`embeddinggemma-2` via `llama-server`) and `fts-only` evaluation on LongMemEval-S with persisted JSON/JSONL receipts.
 - **Release Packaging** (`.github/workflows/release.yml`): Tagging a release (e.g., `git tag v0.1.2 && git push --tags`) builds cross-platform binaries and packages ready-to-install Antigravity plugin archives.
 
 ---
