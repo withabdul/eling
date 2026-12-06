@@ -1,3 +1,4 @@
+pub mod expand;
 pub mod render;
 
 use std::collections::{HashMap, HashSet};
@@ -6,12 +7,18 @@ use crate::core::domain::{
     CandidateKind, ItemStatus, MemoryItem, RecallQuery, RecallResult, ScoredCandidate,
 };
 use crate::core::error::Result;
+use crate::core::similarity::{jaccard_similarity, meaningful_tokens};
 use crate::http::embedder::Embedder;
 use crate::store::MemoryStore;
 
+pub use expand::{expand_query_terms, token_coverage_score};
 pub use render::{render_context_blocks, render_standing_rules_markdown};
 
 const RRF_K: f64 = 60.0;
+const ENTITY_RRF_WEIGHT: f64 = 0.85;
+const SQE_TOP_SCORE_THRESHOLD: f64 = 0.0175;
+const SQE_RRF_WEIGHT: f64 = 0.5;
+const READ_NEAR_DUPLICATE_THRESHOLD: f64 = 0.72;
 
 pub struct HybridRetriever<'a> {
     store: &'a MemoryStore,
@@ -38,6 +45,9 @@ impl<'a> HybridRetriever<'a> {
                 .search_vectors(qvec, &query.scope_uri, candidate_pool)?,
             None => Vec::new(),
         };
+        let entity_hits = self
+            .store
+            .search_by_entities(&query.text, &query.scope_uri, candidate_pool)?;
 
         let mut fused: HashMap<(String, CandidateKind), f64> = HashMap::new();
         for (rank, (id, kind, _)) in fts_hits.iter().enumerate() {
@@ -47,6 +57,36 @@ impl<'a> HybridRetriever<'a> {
         for (rank, (id, kind, _)) in vec_hits.iter().enumerate() {
             let entry = fused.entry((id.clone(), *kind)).or_insert(0.0);
             *entry += 1.0 / (RRF_K + (rank as f64) + 1.0);
+        }
+        for (rank, (id, kind, _)) in entity_hits.iter().enumerate() {
+            let entry = fused.entry((id.clone(), *kind)).or_insert(0.0);
+            *entry += ENTITY_RRF_WEIGHT / (RRF_K + (rank as f64) + 1.0);
+        }
+
+        let top_score = fused.values().copied().fold(0.0_f64, f64::max);
+        if fts_hits.is_empty() || top_score < SQE_TOP_SCORE_THRESHOLD {
+            if let Some(expanded) = expand_query_terms(&query.text) {
+                let sqe_hits = self
+                    .store
+                    .search_fts(&expanded, &query.scope_uri, candidate_pool)?;
+                for (rank, (id, kind, _)) in sqe_hits.iter().enumerate() {
+                    let entry = fused.entry((id.clone(), *kind)).or_insert(0.0);
+                    *entry += SQE_RRF_WEIGHT / (RRF_K + (rank as f64) + 1.0);
+                }
+            }
+        }
+
+        if fts_hits.is_empty() && query.text.trim().len() >= 3 {
+            let literal_hits = self.store.grep_literal(
+                &query.text,
+                &query.scope_uri,
+                false,
+                query.limit.max(4),
+            )?;
+            for (rank, evt) in literal_hits.iter().enumerate() {
+                let entry = fused.entry((evt.id.clone(), CandidateKind::RawEvent)).or_insert(0.0);
+                *entry += 1.0 / (RRF_K + (rank as f64) + 1.0);
+            }
         }
 
         let already_injected = match query.conversation_id {
@@ -88,6 +128,7 @@ impl<'a> HybridRetriever<'a> {
                     if item.verification_status.is_verified() {
                         score += 0.002;
                     }
+                    score += token_coverage_score(&query.text, &item.content) * 0.004;
                     if !query_lower.is_empty() && item.content.to_lowercase().contains(&query_lower)
                     {
                         score += 0.003;
@@ -126,6 +167,7 @@ impl<'a> HybridRetriever<'a> {
                     if evt.verification_status.is_verified() {
                         score += 0.001;
                     }
+                    score += token_coverage_score(&query.text, &evt.content_raw) * 0.004;
                     if !query_lower.is_empty()
                         && evt.content_raw.to_lowercase().contains(&query_lower)
                     {
@@ -154,6 +196,7 @@ impl<'a> HybridRetriever<'a> {
         contested_items.sort_by(|a, b| b.score.total_cmp(&a.score));
 
         let mut seen_normalized: HashSet<String> = HashSet::new();
+        let mut selected_tokens: Vec<HashSet<String>> = Vec::new();
         let mut curated_selected: Vec<ScoredCandidate> = Vec::new();
         for cand in active_candidates {
             if active_has_superseding
@@ -166,6 +209,15 @@ impl<'a> HybridRetriever<'a> {
             if !seen_normalized.insert(norm) {
                 continue;
             }
+            let tokens = meaningful_tokens(&cand.content);
+            if tokens.len() >= 3
+                && selected_tokens
+                    .iter()
+                    .any(|prev| jaccard_similarity(&tokens, prev) >= READ_NEAR_DUPLICATE_THRESHOLD)
+            {
+                continue;
+            }
+            selected_tokens.push(tokens);
             curated_selected.push(cand);
             if curated_selected.len() >= query.limit {
                 break;
@@ -198,11 +250,36 @@ impl<'a> HybridRetriever<'a> {
             new_injected_ids.push(c.id.clone());
         }
 
+        let included_raw_ids: HashSet<String> =
+            raw_evidence.iter().map(|c| c.id.clone()).collect();
+        let recent_turns = if query.recent_turns_limit > 0 {
+            self.store
+                .recent_events(&query.scope_uri, query.recent_turns_limit + 4)?
+                .into_iter()
+                .filter(|evt| {
+                    !included_raw_ids.contains(&evt.id)
+                        && !already_injected.contains(&evt.id)
+                        && query
+                            .as_of
+                            .as_deref()
+                            .is_none_or(|ts| evt.occurred_at.as_str() <= ts)
+                })
+                .rev()
+                .take(query.recent_turns_limit)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         Ok(RecallResult {
             standing_rules,
             raw_evidence,
             distilled_notes,
             contested_items,
+            recent_turns,
             new_injected_ids,
         })
     }

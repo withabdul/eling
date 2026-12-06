@@ -1,10 +1,9 @@
 use rusqlite::params;
+use std::collections::{HashMap, HashSet};
 
-use crate::core::domain::{
-    cosine_similarity, normalize_vector, now_iso8601, CandidateKind, ScopeUri,
-};
+use crate::core::domain::{normalize_vector, now_iso8601, CandidateKind, MemoryEvent, ScopeUri};
 use crate::core::error::{ElingError, Result};
-use crate::store::{scope_params, MemoryStore};
+use crate::store::{row_to_event, scope_params, MemoryStore};
 
 impl MemoryStore {
     pub fn upsert_vector(
@@ -104,14 +103,13 @@ impl MemoryStore {
             Ok((record_id, kind_raw, blob))
         })?;
 
-        let mut scored = Vec::new();
+        let mut scored: Vec<(String, CandidateKind, f64)> = Vec::new();
         for row in rows {
             let (record_id, kind_raw, blob) = row?;
             let Some(kind) = CandidateKind::parse(&kind_raw) else {
                 continue;
             };
-            let vec_f32 = decode_f32_le(&blob);
-            let sim = cosine_similarity(&normalized_q, &vec_f32);
+            let sim = dot_product_le_bytes(&normalized_q, &blob);
             if sim > 0.0 {
                 scored.push((record_id, kind, sim));
             }
@@ -119,6 +117,153 @@ impl MemoryStore {
         scored.sort_by(|a, b| b.2.total_cmp(&a.2));
         scored.truncate(limit);
         Ok(scored)
+    }
+
+    pub fn search_by_entities(
+        &self,
+        query: &str,
+        scope_uri: &ScopeUri,
+        limit: usize,
+    ) -> Result<Vec<(String, CandidateKind, f64)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let query_tokens: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '/')
+            .map(str::to_lowercase)
+            .filter(|t| t.len() >= 3)
+            .collect();
+        if query_tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let (exact, pattern) = scope_params(scope_uri);
+        let mut matched_entities: Vec<String> = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, name FROM memory_entities
+                 WHERE scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\'",
+            )?;
+            let rows = stmt.query_map(params![exact, pattern], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (ent_id, name) = row?;
+                let lower = name.to_lowercase();
+                let hit = query_tokens.iter().any(|tok| {
+                    lower == *tok
+                        || (tok.len() >= 4 && (lower.contains(tok) || tok.contains(&lower)))
+                });
+                if hit {
+                    matched_entities.push(ent_id);
+                }
+            }
+        }
+        if matched_entities.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut item_scores: HashMap<String, f64> = HashMap::new();
+        let mut one_hop_items: Vec<String> = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT source_id FROM memory_links
+                 WHERE target_id = ?1
+                   AND relation = 'mentions'
+                   AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')",
+            )?;
+            for ent_id in &matched_entities {
+                let rows = stmt.query_map(params![ent_id, exact, pattern], |row| {
+                    row.get::<_, String>(0)
+                })?;
+                for row in rows {
+                    let item_id = row?;
+                    if !item_scores.contains_key(&item_id) {
+                        one_hop_items.push(item_id.clone());
+                    }
+                    *item_scores.entry(item_id).or_insert(0.0) += 1.0;
+                }
+            }
+        }
+
+        let matched_set: HashSet<String> = matched_entities.into_iter().collect();
+        let mut bridge_entities: HashSet<String> = HashSet::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT target_id FROM memory_links
+                 WHERE source_id = ?1 AND relation = 'mentions'",
+            )?;
+            for item_id in one_hop_items.iter().take(12) {
+                let rows = stmt.query_map(params![item_id], |row| row.get::<_, String>(0))?;
+                for row in rows {
+                    let target = row?;
+                    if !matched_set.contains(&target) {
+                        bridge_entities.insert(target);
+                    }
+                }
+            }
+        }
+
+        if !bridge_entities.is_empty() {
+            let mut stmt = self.conn.prepare(
+                "SELECT source_id FROM memory_links
+                 WHERE target_id = ?1
+                   AND relation = 'mentions'
+                   AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')",
+            )?;
+            for ent_id in bridge_entities.into_iter().take(16) {
+                let rows = stmt.query_map(params![ent_id, exact, pattern], |row| {
+                    row.get::<_, String>(0)
+                })?;
+                for row in rows {
+                    let item_id = row?;
+                    *item_scores.entry(item_id).or_insert(0.0) += 0.45;
+                }
+            }
+        }
+
+        let mut ranked: Vec<(String, CandidateKind, f64)> = item_scores
+            .into_iter()
+            .map(|(id, score)| (id, CandidateKind::CuratedItem, score))
+            .collect();
+        ranked.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        ranked.truncate(limit);
+        Ok(ranked)
+    }
+
+    pub fn grep_literal(
+        &self,
+        pattern: &str,
+        scope_uri: &ScopeUri,
+        case_sensitive: bool,
+        limit: usize,
+    ) -> Result<Vec<MemoryEvent>> {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (exact, scope_like) = scope_params(scope_uri);
+        let mut stmt = self.conn.prepare(
+            "SELECT seq_no, id, session_id, scope_uri, author_id, content_raw,
+                    occurred_at, ingested_at, sha256, verification_status,
+                    consolidated_at, token_estimate
+             FROM memory_events
+             WHERE scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\'
+             ORDER BY occurred_at DESC, seq_no DESC",
+        )?;
+        let rows = stmt.query_map(params![exact, scope_like], row_to_event)?;
+        let mut matched = Vec::new();
+        for row in rows {
+            let evt = row?;
+            if matches_literal_or_glob(&evt.content_raw, trimmed, case_sensitive) {
+                matched.push(evt);
+                if matched.len() >= limit {
+                    break;
+                }
+            }
+        }
+        matched.reverse();
+        Ok(matched)
     }
 
     pub fn list_unembedded_records(
@@ -205,9 +350,37 @@ fn encode_f32_le(values: &[f32]) -> Vec<u8> {
     out
 }
 
-fn decode_f32_le(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks_exact(4)
-        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-        .collect()
+fn dot_product_le_bytes(normalized_query: &[f32], blob: &[u8]) -> f64 {
+    if normalized_query.len() * 4 != blob.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f64;
+    for (&q, chunk) in normalized_query.iter().zip(blob.chunks_exact(4)) {
+        let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        dot += f64::from(q) * f64::from(v);
+    }
+    dot
+}
+
+pub fn matches_literal_or_glob(haystack: &str, pattern: &str, case_sensitive: bool) -> bool {
+    let (h, p) = if case_sensitive {
+        (haystack.to_string(), pattern.to_string())
+    } else {
+        (haystack.to_lowercase(), pattern.to_lowercase())
+    };
+    if !p.contains('*') {
+        return h.contains(&p);
+    }
+    let parts: Vec<&str> = p.split('*').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return true;
+    }
+    let mut cursor = 0;
+    for part in parts {
+        let Some(pos) = h[cursor..].find(part) else {
+            return false;
+        };
+        cursor += pos + part.len();
+    }
+    true
 }

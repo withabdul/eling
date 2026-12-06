@@ -297,10 +297,6 @@ pub fn handle_post_tool_use(
     input: &PostToolUseInput,
     scope_override: Option<&ScopeUri>,
 ) -> Result<Value> {
-    let err_str = input.error.as_deref().unwrap_or("").trim();
-    if !err_str.is_empty() {
-        return Ok(serde_json::json!({}));
-    }
     let Some(ref tool) = input.tool_call else {
         return Ok(serde_json::json!({}));
     };
@@ -308,11 +304,6 @@ pub fn handle_post_tool_use(
     if tool_name.is_empty() {
         return Ok(serde_json::json!({}));
     }
-
-    let summary = format_tool_receipt(tool_name, tool.args.as_ref());
-    let Some(receipt_text) = summary else {
-        return Ok(serde_json::json!({}));
-    };
 
     let scope = resolve_scope_from_common(&input.common, scope_override);
     let session_id = input
@@ -324,6 +315,29 @@ pub fn handle_post_tool_use(
         .id
         .clone()
         .unwrap_or_else(|| format!("step-{}", input.step_idx.unwrap_or(0)));
+
+    let err_str = input.error.as_deref().unwrap_or("").trim();
+    if !err_str.is_empty() {
+        let failure_text = format_tool_failure_receipt(tool_name, tool.args.as_ref(), err_str);
+        let idemp = format!("{session_id}:tool_err:{call_id}");
+        if let Err(err) = store.append_event(NewEvent {
+            session_id: session_id.to_string(),
+            scope_uri: scope,
+            author_id: "tool_error".to_string(),
+            content_raw: failure_text,
+            occurred_at: None,
+            verification_status: VerificationStatus::ToolVerified,
+            idempotency_key: Some(idemp),
+        }) {
+            eprintln!("eling warning: failed to append tool error event: {err}");
+        }
+        return Ok(serde_json::json!({}));
+    }
+
+    let summary = format_tool_receipt(tool_name, tool.args.as_ref());
+    let Some(receipt_text) = summary else {
+        return Ok(serde_json::json!({}));
+    };
     let idemp = format!("{session_id}:tool:{call_id}");
 
     if let Err(err) = store.append_event(NewEvent {
@@ -339,6 +353,28 @@ pub fn handle_post_tool_use(
     }
 
     Ok(serde_json::json!({}))
+}
+
+fn format_tool_failure_receipt(tool_name: &str, args: Option<&Value>, err_str: &str) -> String {
+    let target = args
+        .and_then(|v| {
+            v.get("CommandLine")
+                .or_else(|| v.get("command"))
+                .or_else(|| v.get("Path"))
+                .or_else(|| v.get("path"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let clean_err: String = err_str
+        .replace(['\r', '\n'], " ")
+        .chars()
+        .take(160)
+        .collect();
+    match target {
+        Some(t) => format!("Tool failure ({tool_name}): {t} | error: {clean_err}"),
+        None => format!("Tool failure ({tool_name}): error: {clean_err}"),
+    }
 }
 
 fn format_tool_receipt(tool_name: &str, args: Option<&Value>) -> Option<String> {

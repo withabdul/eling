@@ -371,4 +371,129 @@ impl MemoryStore {
         tx.commit()?;
         Ok(stale_ids.len())
     }
+
+    pub fn list_active_items_by_type_all_scopes(
+        &self,
+        item_type: ItemType,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, item_type, scope_uri, content, source_event_ids,
+                    valid_from, valid_to, status, supersedes_id, confidence,
+                    reinforcement_count, last_accessed_at, created_at, verification_status
+             FROM memory_items
+             WHERE status = 'active'
+               AND item_type = ?1
+             ORDER BY created_at ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![item_type.as_str(), limit as i64], row_to_item)?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row?);
+        }
+        Ok(items)
+    }
+
+    pub fn list_entity_ids_for_item(&self, item_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT target_id FROM memory_links
+             WHERE source_id = ?1 AND relation = 'mentions'",
+        )?;
+        let rows = stmt.query_map(params![item_id], |row| row.get::<_, String>(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
+    pub fn supersede_items(
+        &self,
+        old_ids: &[String],
+        replacement_id: &str,
+        scope_uri: &ScopeUri,
+        valid_to: &str,
+    ) -> Result<usize> {
+        if old_ids.is_empty() {
+            return Ok(0);
+        }
+        let created_at = now_iso8601();
+        let mut count = 0;
+        let tx = self.conn.unchecked_transaction()?;
+        for old_id in old_ids {
+            count += tx.execute(
+                "UPDATE memory_items
+                 SET status = ?1, valid_to = COALESCE(valid_to, ?2)
+                 WHERE id = ?3 AND status = 'active'",
+                params![ItemStatus::Superseded.as_str(), valid_to, old_id],
+            )?;
+            let link_id = format!("lnk_{}", Uuid::new_v4().simple());
+            tx.execute(
+                "INSERT INTO memory_links (id, source_id, target_id, relation, scope_uri, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    link_id,
+                    replacement_id,
+                    old_id,
+                    RelationKind::Supersedes.as_str(),
+                    scope_uri.as_str(),
+                    created_at,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn decay_stale_items(
+        &self,
+        stale_before_iso: &str,
+        decay_factor: f64,
+        archive_threshold: f64,
+    ) -> Result<usize> {
+        let mut targets: Vec<(String, f64)> = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, confidence
+                 FROM memory_items
+                 WHERE status = 'active'
+                   AND reinforcement_count = 0
+                   AND COALESCE(last_accessed_at, created_at) < ?1
+                   AND NOT (
+                       verification_status = 'user_confirmed'
+                       AND item_type IN ('standing_rule', 'preference')
+                   )",
+            )?;
+            let rows = stmt.query_map(params![stale_before_iso], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+            })?;
+            for row in rows {
+                targets.push(row?);
+            }
+        }
+        if targets.is_empty() {
+            return Ok(0);
+        }
+        let now = now_iso8601();
+        let tx = self.conn.unchecked_transaction()?;
+        for (id, conf) in &targets {
+            let next_conf = (conf * decay_factor).clamp(0.0, 1.0);
+            if next_conf < archive_threshold {
+                tx.execute(
+                    "UPDATE memory_items
+                     SET confidence = ?1, status = ?2, valid_to = COALESCE(valid_to, ?3)
+                     WHERE id = ?4",
+                    params![next_conf, ItemStatus::Superseded.as_str(), now, id],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE memory_items SET confidence = ?1 WHERE id = ?2",
+                    params![next_conf, id],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(targets.len())
+    }
 }

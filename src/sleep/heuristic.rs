@@ -11,7 +11,7 @@ impl LlmConsolidationClient for HeuristicConsolidator {
     fn extract_items(&self, events: &[MemoryEvent]) -> Result<Vec<ExtractedCandidate>> {
         let mut items = Vec::new();
         for event in events {
-            if !passes_admission_gate(&event.content_raw) {
+            if event.author_id == "tool_error" || !passes_admission_gate(&event.content_raw) {
                 continue;
             }
             let anchored = anchor_relative_dates(&event.content_raw, &event.occurred_at);

@@ -57,6 +57,19 @@ pub fn render_context_blocks(result: &RecallResult, include_standing_rules: bool
         sections.push(block.trim_end().to_string());
     }
 
+    if !result.recent_turns.is_empty() {
+        let mut block = String::from("[RECENT RAW TURNS]\n");
+        for evt in &result.recent_turns {
+            block.push_str(&format!(
+                "- [RECENT | {} | {}] {}\n",
+                evt.occurred_at,
+                evt.author_id,
+                evt.content_raw.trim()
+            ));
+        }
+        sections.push(block.trim_end().to_string());
+    }
+
     if sections.is_empty() {
         return String::new();
     }

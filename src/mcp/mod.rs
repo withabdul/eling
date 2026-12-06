@@ -153,6 +153,7 @@ impl<'a> McpServer<'a> {
             "memory_search" => self.tool_memory_search(&args),
             "memory_timeline" => self.tool_memory_timeline(&args),
             "memory_forget" => self.tool_memory_forget(&args),
+            "memory_grep" => self.tool_memory_grep(&args),
             _ => Err(format!("unknown tool: {name}")),
         };
 
@@ -201,6 +202,9 @@ impl<'a> McpServer<'a> {
         }
         if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
             query.limit = (limit as usize).clamp(1, 50);
+        }
+        if let Some(recent) = args.get("recent_turns").and_then(Value::as_u64) {
+            query.recent_turns_limit = (recent as usize).min(10);
         }
         let retriever = HybridRetriever::new(self.store, self.embedder);
         let result = retriever.recall(&query).map_err(|e| e.to_string())?;
@@ -270,6 +274,46 @@ impl<'a> McpServer<'a> {
             report.deleted_vectors,
             report.deleted_links
         ))
+    }
+
+    fn tool_memory_grep(&self, args: &Value) -> std::result::Result<String, String> {
+        let pattern = args
+            .get("pattern")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if pattern.is_empty() {
+            return Err("pattern parameter is required".to_string());
+        }
+        let scope = self.parse_scope(args)?;
+        let case_sensitive = args
+            .get("case_sensitive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|n| (n as usize).clamp(1, 50))
+            .unwrap_or(20);
+        let events = self
+            .store
+            .grep_literal(pattern, &scope, case_sensitive, limit)
+            .map_err(|e| e.to_string())?;
+        if events.is_empty() {
+            return Ok("No literal memory matches found.".to_string());
+        }
+        let mut out = String::from("[MEMORY GREP MATCHES]\n");
+        for e in events {
+            out.push_str(&format!(
+                "- [{} | {} | {} | {}] {}\n",
+                e.occurred_at,
+                e.id,
+                e.author_id,
+                e.verification_status.as_str(),
+                e.content_raw.replace('\n', " ")
+            ));
+        }
+        Ok(out)
     }
 }
 

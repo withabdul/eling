@@ -475,7 +475,7 @@ fn hooks_handle_pre_invocation_stop_transcript_cursor_and_post_tool_use() -> Res
 }
 
 #[test]
-fn mcp_stdio_protocol_serves_initialize_list_and_three_tools() -> Result<()> {
+fn mcp_stdio_protocol_serves_initialize_list_and_four_tools() -> Result<()> {
     let store = MemoryStore::open_in_memory()?;
     let scope = ScopeUri::default_personal("eling");
     store.append_event(NewEvent {
@@ -495,7 +495,8 @@ fn mcp_stdio_protocol_serves_initialize_list_and_three_tools() -> Result<()> {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"PLUGIN_DATA"}}}),
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_timeline","arguments":{"limit":5}}}),
-        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"memory_forget","arguments":{"query":"PLUGIN_DATA"}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"memory_grep","arguments":{"pattern":"SQLite*PLUGIN_DATA"}}}),
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"memory_forget","arguments":{"query":"PLUGIN_DATA"}}}),
     ];
     let mut input_str = String::new();
     for req in requests {
@@ -512,11 +513,11 @@ fn mcp_stdio_protocol_serves_initialize_list_and_three_tools() -> Result<()> {
         .map(|l| serde_json::from_str(l).expect("valid json response"))
         .collect();
 
-    assert_eq!(responses.len(), 5);
+    assert_eq!(responses.len(), 6);
     assert_eq!(responses[0]["result"]["serverInfo"]["name"], "eling");
     assert_eq!(
         responses[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(3)
+        Some(4)
     );
     assert!(responses[2]["result"]["content"][0]["text"]
         .as_str()
@@ -527,6 +528,10 @@ fn mcp_stdio_protocol_serves_initialize_list_and_three_tools() -> Result<()> {
         .unwrap_or("")
         .contains("MEMORY TIMELINE"));
     assert!(responses[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("MEMORY GREP MATCHES"));
+    assert!(responses[5]["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("")
         .contains("deleted_events=1"));
@@ -613,5 +618,228 @@ fn hooks_sanitize_xml_wrappers_and_skip_re_injection_mid_turn() -> Result<()> {
     let after_sleep = retriever.recall(&query)?;
     assert!(after_sleep.raw_evidence.is_empty());
     assert!(after_sleep.distilled_notes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn rspm_captures_tool_errors_clusters_and_prunes_duplicates() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling-rspm");
+    let common = CommonHookInput {
+        conversation_id: Some("conv-rspm".to_string()),
+        workspace_paths: Some(vec!["D:/withabdul/projects/eling-rspm".to_string()]),
+        ..CommonHookInput::default()
+    };
+
+    for step in 1..=3 {
+        let _ = handle_post_tool_use(
+            &store,
+            &PostToolUseInput {
+                common: common.clone(),
+                tool_call: Some(ToolCallPayload {
+                    id: Some(format!("call-{step}")),
+                    name: Some("run_command".to_string()),
+                    args: Some(json!({"CommandLine": "cargo clippy --all-targets"})),
+                }),
+                step_idx: Some(step),
+                error: Some("linker cc not found on PATH".to_string()),
+            },
+            Some(&scope),
+        )?;
+    }
+
+    assert_eq!(store.list_events_by_author("tool_error", 20)?.len(), 3);
+
+    let config = ConsolidatorConfig::new(scope.clone(), None);
+    let consolidator =
+        SleepConsolidator::new(&store, &HeuristicConsolidator, &NoopEmbedder, config);
+    let report = consolidator.run_once(4242, |_| false)?;
+
+    assert_eq!(report.failures_distilled, 1);
+    assert_eq!(report.failed_events_pruned, 2);
+    assert_eq!(store.list_events_by_author("tool_error", 20)?.len(), 1);
+
+    let skills = store.list_active_items_by_type(&scope, ItemType::ProceduralSkill, 10)?;
+    assert_eq!(skills.len(), 1);
+    assert!(skills[0].content.contains("Avoid repeated failure (3x)"));
+    assert!(skills[0].content.contains("linker cc not found"));
+    Ok(())
+}
+
+#[test]
+fn sleep_folds_same_day_episodic_notes_and_decays_stale_items() -> Result<()> {
+    use eling::core::domain::RelationKind;
+
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling-fold");
+
+    let e1 = store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Investigated PhoenixWorker timeout during webhook sync".to_string(),
+        occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+    let e2 = store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Adjusted PhoenixWorker retry backoff to 2 seconds".to_string(),
+        occurred_at: Some("2026-12-06T09:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+
+    let n1 = store.insert_item(NewMemoryItem {
+        item_type: ItemType::EpisodicNote,
+        scope_uri: scope.clone(),
+        content: "PhoenixWorker timed out during webhook sync".to_string(),
+        source_event_ids: vec![e1.id.clone()],
+        valid_from: Some("2026-12-06T08:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.8,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+    let n2 = store.insert_item(NewMemoryItem {
+        item_type: ItemType::EpisodicNote,
+        scope_uri: scope.clone(),
+        content: "PhoenixWorker backoff raised to 2 seconds".to_string(),
+        source_event_ids: vec![e2.id.clone()],
+        valid_from: Some("2026-12-06T09:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.85,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+    let entity = store.upsert_entity("PhoenixWorker", "entity", &scope)?;
+    store.add_link(&n1.id, &entity.id, RelationKind::Mentions, &scope)?;
+    store.add_link(&n2.id, &entity.id, RelationKind::Mentions, &scope)?;
+
+    store.mark_events_consolidated(&[e1.id.clone(), e2.id.clone()], "2026-12-06T09:05:00Z")?;
+
+    let config = ConsolidatorConfig::new(scope.clone(), None);
+    let consolidator =
+        SleepConsolidator::new(&store, &HeuristicConsolidator, &NoopEmbedder, config);
+    let report = consolidator.run_once(5151, |_| false)?;
+    assert_eq!(report.items_folded, 2);
+
+    let active_notes = store.list_active_items_by_type(&scope, ItemType::EpisodicNote, 10)?;
+    assert_eq!(active_notes.len(), 1);
+    assert!(active_notes[0].content.contains("[Folded 2 notes on 2026-12-06]"));
+    assert!(active_notes[0].source_event_ids.contains(&e1.id));
+    assert!(active_notes[0].source_event_ids.contains(&e2.id));
+
+    let rule = store.insert_item(NewMemoryItem {
+        item_type: ItemType::StandingRule,
+        scope_uri: scope.clone(),
+        content: "Always keep user-confirmed standing rules protected".to_string(),
+        source_event_ids: vec![],
+        valid_from: Some("2026-01-01T00:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.4,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+    let unverified_note = store.insert_item(NewMemoryItem {
+        item_type: ItemType::EpisodicNote,
+        scope_uri: scope,
+        content: "Low confidence transient scratch note".to_string(),
+        source_event_ids: vec![],
+        valid_from: Some("2026-01-01T00:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.38,
+        verification_status: VerificationStatus::Unverified,
+    })?;
+
+    let decayed = store.decay_stale_items("2099-01-01T00:00:00Z", 0.85, 0.35)?;
+    assert!(decayed >= 1);
+    assert_eq!(
+        store.get_item(&unverified_note.id)?.expect("note exists").status,
+        ItemStatus::Superseded
+    );
+    assert_eq!(
+        store.get_item(&rule.id)?.expect("rule exists").status,
+        ItemStatus::Active
+    );
+    Ok(())
+}
+
+#[test]
+fn retrieval_fuses_entity_graph_sqe_near_dedupe_and_recent_turns() -> Result<()> {
+    use eling::core::domain::RelationKind;
+    use eling::retrieval::render_context_blocks;
+
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling-ret");
+
+    let item_a = store.insert_item(NewMemoryItem {
+        item_type: ItemType::SemanticFact,
+        scope_uri: scope.clone(),
+        content: "AuroraGateway forwards traffic to BillingCore".to_string(),
+        source_event_ids: vec![],
+        valid_from: Some("2026-12-01T08:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.9,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+    let item_b = store.insert_item(NewMemoryItem {
+        item_type: ItemType::SemanticFact,
+        scope_uri: scope.clone(),
+        content: "BillingCore enforces strict idempotency headers".to_string(),
+        source_event_ids: vec![],
+        valid_from: Some("2026-12-02T08:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.9,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+    let ent_aurora = store.upsert_entity("AuroraGateway", "entity", &scope)?;
+    let ent_billing = store.upsert_entity("BillingCore", "entity", &scope)?;
+    store.add_link(&item_a.id, &ent_aurora.id, RelationKind::Mentions, &scope)?;
+    store.add_link(&item_a.id, &ent_billing.id, RelationKind::Mentions, &scope)?;
+    store.add_link(&item_b.id, &ent_billing.id, RelationKind::Mentions, &scope)?;
+
+    store.append_event(NewEvent {
+        session_id: "s2".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Primary database uses SQLite WAL persistence".to_string(),
+        occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+    store.append_event(NewEvent {
+        session_id: "s2".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Latest status check completed cleanly".to_string(),
+        occurred_at: Some("2026-12-06T12:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+
+    let retriever = HybridRetriever::new(&store, &NoopEmbedder);
+
+    let graph_recall = retriever.recall(&RecallQuery::new("AuroraGateway", scope.clone()))?;
+    assert!(graph_recall
+        .distilled_notes
+        .iter()
+        .any(|n| n.content.contains("strict idempotency headers")));
+
+    let mut sqe_query = RecallQuery::new("db", scope);
+    sqe_query.recent_turns_limit = 2;
+    let sqe_recall = retriever.recall(&sqe_query)?;
+    assert!(sqe_recall
+        .raw_evidence
+        .iter()
+        .any(|r| r.content.contains("SQLite WAL")));
+    let rendered = render_context_blocks(&sqe_recall, true);
+    assert!(rendered.contains("[RECENT RAW TURNS]"));
+    assert!(rendered.contains("Latest status check completed cleanly"));
     Ok(())
 }

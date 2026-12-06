@@ -1,3 +1,4 @@
+pub mod curation;
 pub mod heuristic;
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ use crate::http::embedder::Embedder;
 use crate::http::llm::LlmConsolidationClient;
 use crate::store::MemoryStore;
 
+pub use curation::{apply_decay, cluster_and_prune_tool_failures, fold_episodic_notes};
 pub use heuristic::{anchor_relative_dates, passes_admission_gate, HeuristicConsolidator};
 
 const SLEEP_LEASE_KEY: &str = "sleep_consolidator";
@@ -23,6 +25,9 @@ pub struct ConsolidatorConfig {
     pub batch_limit: usize,
     pub embed_batch_limit: usize,
     pub lease_ttl_secs: i64,
+    pub decay_after_days: i64,
+    pub decay_factor: f64,
+    pub archive_confidence_threshold: f64,
     pub rules_md_path: Option<PathBuf>,
     pub default_scope: ScopeUri,
 }
@@ -33,6 +38,9 @@ impl ConsolidatorConfig {
             batch_limit: 100,
             embed_batch_limit: 128,
             lease_ttl_secs: 180,
+            decay_after_days: 30,
+            decay_factor: 0.85,
+            archive_confidence_threshold: 0.35,
             rules_md_path,
             default_scope,
         }
@@ -46,6 +54,10 @@ pub struct SleepReport {
     pub items_created: usize,
     pub items_superseded: usize,
     pub descendants_repaired: usize,
+    pub failures_distilled: usize,
+    pub failed_events_pruned: usize,
+    pub items_folded: usize,
+    pub items_decayed: usize,
     pub vectors_backfilled: usize,
     pub rules_synced: bool,
 }
@@ -110,7 +122,7 @@ impl<'a> SleepConsolidator<'a> {
                 events.iter().map(|e| (e.id.clone(), e)).collect();
             let admitted: Vec<MemoryEvent> = events
                 .iter()
-                .filter(|e| passes_admission_gate(&e.content_raw))
+                .filter(|e| e.author_id != "tool_error" && passes_admission_gate(&e.content_raw))
                 .cloned()
                 .collect();
 
@@ -210,6 +222,19 @@ impl<'a> SleepConsolidator<'a> {
                 .mark_events_consolidated(&all_ids, &now_iso8601())?;
             report.events_processed = events.len();
         }
+
+        let (failures_distilled, failed_events_pruned) =
+            cluster_and_prune_tool_failures(self.store)?;
+        report.failures_distilled = failures_distilled;
+        report.failed_events_pruned = failed_events_pruned;
+
+        report.items_folded = fold_episodic_notes(self.store)?;
+        report.items_decayed = apply_decay(
+            self.store,
+            self.config.decay_after_days,
+            self.config.decay_factor,
+            self.config.archive_confidence_threshold,
+        )?;
 
         let unembedded = self
             .store

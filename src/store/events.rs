@@ -185,4 +185,71 @@ impl MemoryStore {
         }
         Ok(events)
     }
+
+    pub fn recent_events(&self, scope_uri: &ScopeUri, limit: usize) -> Result<Vec<MemoryEvent>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (exact, pattern) = scope_params(scope_uri);
+        let mut stmt = self.conn.prepare(
+            "SELECT seq_no, id, session_id, scope_uri, author_id, content_raw,
+                    occurred_at, ingested_at, sha256, verification_status,
+                    consolidated_at, token_estimate
+             FROM memory_events
+             WHERE scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\'
+             ORDER BY occurred_at DESC, seq_no DESC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![exact, pattern, limit as i64], row_to_event)?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        events.reverse();
+        Ok(events)
+    }
+
+    pub fn list_events_by_author(&self, author_id: &str, limit: usize) -> Result<Vec<MemoryEvent>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq_no, id, session_id, scope_uri, author_id, content_raw,
+                    occurred_at, ingested_at, sha256, verification_status,
+                    consolidated_at, token_estimate
+             FROM memory_events
+             WHERE author_id = ?1
+             ORDER BY seq_no ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![author_id, limit as i64], row_to_event)?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        Ok(events)
+    }
+
+    pub fn prune_events_by_ids(&self, event_ids: &[String]) -> Result<usize> {
+        if event_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut deleted = 0;
+        let tx = self.conn.unchecked_transaction()?;
+        for id in event_ids {
+            deleted += tx.execute("DELETE FROM memory_events WHERE id = ?1", params![id])?;
+            tx.execute("DELETE FROM fts_memories WHERE record_id = ?1", params![id])?;
+            tx.execute(
+                "DELETE FROM memory_vectors WHERE record_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM memory_links WHERE source_id = ?1 OR target_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM conversation_injections WHERE record_id = ?1",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
 }

@@ -328,6 +328,7 @@ pub struct RecallQuery {
     pub as_of: Option<String>,
     pub limit: usize,
     pub raw_slot_limit: usize,
+    pub recent_turns_limit: usize,
     pub include_contested: bool,
     pub conversation_id: Option<String>,
 }
@@ -340,6 +341,7 @@ impl RecallQuery {
             as_of: None,
             limit: 10,
             raw_slot_limit: 4,
+            recent_turns_limit: 0,
             include_contested: true,
             conversation_id: None,
         }
@@ -367,6 +369,8 @@ pub struct RecallResult {
     pub raw_evidence: Vec<ScoredCandidate>,
     pub distilled_notes: Vec<ScoredCandidate>,
     pub contested_items: Vec<ScoredCandidate>,
+    #[serde(default)]
+    pub recent_turns: Vec<MemoryEvent>,
     pub new_injected_ids: Vec<String>,
 }
 

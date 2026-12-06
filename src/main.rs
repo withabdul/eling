@@ -56,9 +56,20 @@ enum Commands {
         as_of: Option<String>,
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        #[arg(long, default_value_t = 3)]
+        recent: usize,
         #[arg(long)]
         json: bool,
         query: String,
+    },
+    Grep {
+        #[arg(long)]
+        case_sensitive: bool,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+        pattern: String,
     },
     Forget {
         query: String,
@@ -138,6 +149,7 @@ fn run() -> Result<()> {
         Commands::Recall {
             as_of,
             limit,
+            recent,
             json,
             query,
         } => {
@@ -146,11 +158,37 @@ fn run() -> Result<()> {
             let mut req = RecallQuery::new(query, scope);
             req.as_of = as_of;
             req.limit = limit;
+            req.recent_turns_limit = recent;
             let result = retriever.recall(&req)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else {
                 println!("{}", render_context_blocks(&result, true));
+            }
+        }
+        Commands::Grep {
+            case_sensitive,
+            limit,
+            json,
+            pattern,
+        } => {
+            let events = store.grep_literal(&pattern, &scope, case_sensitive, limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&events)?);
+            } else if events.is_empty() {
+                println!("No literal memory matches found.");
+            } else {
+                println!("[MEMORY GREP MATCHES]");
+                for e in events {
+                    println!(
+                        "- [{} | {} | {} | {}] {}",
+                        e.occurred_at,
+                        e.id,
+                        e.author_id,
+                        e.verification_status.as_str(),
+                        e.content_raw.replace('\n', " ")
+                    );
+                }
             }
         }
         Commands::Forget { query } => {
