@@ -334,11 +334,11 @@ impl<'a> HybridRetriever<'a> {
 
         if temporal_intent.has_signal() && max_pre_temporal > 0.0 {
             let (temp_weight, rel_exp) = if temporal_intent.is_pinpoint_window() {
-                (0.22, 0.85)
+                (0.09, 2.2)
             } else if temporal_intent.has_explicit_window() {
-                (0.14, 1.1)
+                (0.06, 2.4)
             } else {
-                (0.05, 1.5)
+                (0.04, 2.4)
             };
             for loaded in &mut loaded_active {
                 let rel_gate = (loaded.candidate.score / max_pre_temporal)
@@ -354,6 +354,7 @@ impl<'a> HybridRetriever<'a> {
             }
         }
 
+        let is_recommendation = is_recommendation_query(&query.text);
         if let Some(ref qvec) = query_vector {
             if has_dense && loaded_active.len() >= 3 {
                 let (prf_channel, cluster_channel) = self.compute_prf_and_cluster_channels(
@@ -365,17 +366,20 @@ impl<'a> HybridRetriever<'a> {
                     &dense_channel,
                     &signals,
                 )?;
+                let prf_weight = if is_recommendation { 0.05 } else { 0.08 };
                 for loaded in &mut loaded_active {
                     let prf_s = prf_channel.get(&loaded.key).copied().unwrap_or(0.0);
                     if prf_s > 0.0 {
-                        loaded.candidate.score += 0.08 * prf_s;
+                        loaded.candidate.score += prf_weight * prf_s;
                     }
-                    let cluster_s = cluster_channel.get(&loaded.key).copied().unwrap_or(0.0);
-                    if cluster_s > 0.0 {
-                        let d_ch = dense_channel.get(&loaded.key).copied().unwrap_or(0.0);
-                        let l_ch = lex_channel.get(&loaded.key).copied().unwrap_or(0.0);
-                        if d_ch >= 0.20 || l_ch >= 0.16 || cluster_s >= 0.42 {
-                            loaded.candidate.score += 0.28 * cluster_s;
+                    if !is_recommendation {
+                        let cluster_s = cluster_channel.get(&loaded.key).copied().unwrap_or(0.0);
+                        if cluster_s > 0.0 {
+                            let d_ch = dense_channel.get(&loaded.key).copied().unwrap_or(0.0);
+                            let l_ch = lex_channel.get(&loaded.key).copied().unwrap_or(0.0);
+                            if d_ch >= 0.22 || l_ch >= 0.18 || cluster_s >= 0.44 {
+                                loaded.candidate.score += 0.24 * cluster_s;
+                            }
                         }
                     }
                 }
@@ -610,7 +614,7 @@ impl<'a> HybridRetriever<'a> {
                     .get(&c.key)
                     .map(|s| s.dense_chunk_max.max(s.dense_doc))
                     .unwrap_or(0.0);
-                if d_ch >= 0.60 && raw_peak >= 0.55 {
+                if d_ch >= 0.60 && raw_peak >= 0.54 {
                     Some((c, c.candidate.score, raw_peak))
                 } else {
                     None
@@ -623,18 +627,20 @@ impl<'a> HybridRetriever<'a> {
         ranked_anchors.sort_by(|a, b| b.1.total_cmp(&a.1));
         let top_score = ranked_anchors[0].1;
 
-        let anchor_weights = [1.0_f64, 0.85, 0.72, 0.60];
+        let anchor_weights = [1.0_f64, 0.82, 0.68];
         type AnchorEntry = (usize, (String, CandidateKind), Vec<f32>, f64);
         let mut anchors: Vec<AnchorEntry> = Vec::new();
         let mut extra_anchor_vecs: Vec<AnchorEntry> = Vec::new();
 
-        for (idx, (cand, score, raw_peak)) in ranked_anchors.into_iter().take(4).enumerate() {
-            if idx > 0 && score < top_score * 0.72 {
+        for (idx, (cand, score, raw_peak)) in ranked_anchors.into_iter().take(3).enumerate() {
+            if idx > 0 && score < top_score * 0.74 {
                 break;
             }
-            let conf = ((raw_peak - 0.50) / 0.25).clamp(0.40, 1.0);
+            let conf = ((raw_peak - 0.50) / 0.25).clamp(0.45, 1.0);
             let eff_weight = anchor_weights[idx] * conf;
-            let best_vec = self.store.best_vector_for_record(&cand.candidate.id, qvec)?;
+            let best_vec = self
+                .store
+                .best_vector_for_record(&cand.candidate.id, qvec)?;
             if let Some(vec) = best_vec {
                 if vec.len() == qvec.len() {
                     if idx == 0 {
@@ -677,7 +683,9 @@ impl<'a> HybridRetriever<'a> {
         let q_prf = normalize_vector(&blended, None);
 
         let mut prf_signals: HashMap<(String, CandidateKind), CandidateSignals> = HashMap::new();
-        let prf_doc_hits = self.store.search_vectors(&q_prf, scope_uri, candidate_pool)?;
+        let prf_doc_hits = self
+            .store
+            .search_vectors(&q_prf, scope_uri, candidate_pool)?;
         for (id, kind, score) in prf_doc_hits {
             prf_signals.entry((id, kind)).or_default().dense_doc = score;
         }
@@ -720,13 +728,15 @@ impl<'a> HybridRetriever<'a> {
                     *entry = aff;
                 }
             }
-            let doc_hits = self.store.search_vectors(anchor_vec, scope_uri, candidate_pool)?;
+            let doc_hits = self
+                .store
+                .search_vectors(anchor_vec, scope_uri, candidate_pool)?;
             for (id, kind, sim) in doc_hits {
                 let key = (id, kind);
-                if key == *anchor_key || sim < 0.65 {
+                if key == *anchor_key || sim < 0.66 {
                     continue;
                 }
-                let aff = weight * ((sim - 0.65) / 0.25).clamp(0.0, 1.0);
+                let aff = weight * ((sim - 0.66) / 0.24).clamp(0.0, 1.0);
                 let entry = per_anchor_aff
                     .entry(key)
                     .or_default()
@@ -749,7 +759,7 @@ impl<'a> HybridRetriever<'a> {
                 sum_aff += aff;
             }
             let other_sum = (sum_aff - max_aff).max(0.0);
-            let consensus = (max_aff + 0.32 * other_sum).min(1.35);
+            let consensus = (max_aff + 0.18 * other_sum).min(1.15);
             if consensus > 0.0 {
                 cluster_channel.insert(key, consensus);
             }
@@ -761,6 +771,32 @@ impl<'a> HybridRetriever<'a> {
 
 fn vec_dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+fn is_recommendation_query(query: &str) -> bool {
+    let lower = query.to_lowercase();
+    for cue in [
+        "can you recommend",
+        "can you suggest",
+        "could you recommend",
+        "could you suggest",
+        "any recommendations",
+        "any suggestions",
+        "recommend some",
+        "suggest some",
+        "what should i",
+        "what would you recommend",
+        "what would you suggest",
+        "give me some tips",
+        "give me some ideas",
+        "rekomendasi",
+        "saran untuk",
+    ] {
+        if lower.contains(cue) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_first_person_user_query(query: &str) -> bool {

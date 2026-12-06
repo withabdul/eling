@@ -8,12 +8,16 @@ use crate::store::{row_to_event, scope_params, MemoryStore};
 const RETRIEVAL_STOPWORDS: &[&str] = &[
     "a",
     "about",
+    "actually",
+    "ago",
     "all",
     "also",
     "am",
     "an",
     "and",
     "any",
+    "anyone",
+    "anything",
     "are",
     "as",
     "ask",
@@ -26,12 +30,15 @@ const RETRIEVAL_STOPWORDS: &[&str] = &[
     "but",
     "by",
     "can",
+    "concerning",
     "could",
+    "currently",
     "did",
     "do",
     "does",
     "doing",
     "done",
+    "during",
     "each",
     "ever",
     "few",
@@ -59,6 +66,7 @@ const RETRIEVAL_STOPWORDS: &[&str] = &[
     "its",
     "just",
     "know",
+    "lately",
     "many",
     "me",
     "mention",
@@ -82,7 +90,13 @@ const RETRIEVAL_STOPWORDS: &[&str] = &[
     "out",
     "over",
     "own",
+    "please",
+    "really",
     "recall",
+    "recently",
+    "recommend",
+    "recommendations",
+    "regarding",
     "remember",
     "said",
     "same",
@@ -92,7 +106,11 @@ const RETRIEVAL_STOPWORDS: &[&str] = &[
     "should",
     "so",
     "some",
+    "someone",
+    "something",
     "such",
+    "suggest",
+    "suggestions",
     "talk",
     "talked",
     "talking",
@@ -128,6 +146,7 @@ const RETRIEVAL_STOPWORDS: &[&str] = &[
     "what",
     "when",
     "where",
+    "whether",
     "which",
     "while",
     "who",
@@ -623,8 +642,9 @@ impl MemoryStore {
              ORDER BY chunk_index ASC
              LIMIT 1",
         )?;
-        let mut rows =
-            stmt.query_map(params![record_id, dims as i64], |row| row.get::<_, Vec<u8>>(0))?;
+        let mut rows = stmt.query_map(params![record_id, dims as i64], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })?;
         if let Some(row) = rows.next() {
             let blob = row?;
             return Ok(Some(decode_f32_le_bytes(&blob)));
