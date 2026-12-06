@@ -9,8 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eling::core::domain::{
-    sha256_hex, CandidateKind, NewEvent, RecallQuery, ScopeUri, ScoredCandidate,
-    VerificationStatus,
+    sha256_hex, CandidateKind, NewEvent, RecallQuery, ScopeUri, ScoredCandidate, VerificationStatus,
 };
 use eling::core::error::{ElingError, Result};
 #[cfg(feature = "local-onnx")]
@@ -38,7 +37,11 @@ struct Args {
     #[arg(long, default_value = "none", env = "ELING_EMBED_PROVIDER")]
     embed_provider: String,
 
-    #[arg(long, default_value = "http://127.0.0.1:8080/v1", env = "ELING_EMBED_URL")]
+    #[arg(
+        long,
+        default_value = "http://127.0.0.1:8080/v1",
+        env = "ELING_EMBED_URL"
+    )]
     embed_url: String,
 
     #[arg(long, default_value = "embeddinggemma-2", env = "ELING_EMBED_MODEL")]
@@ -466,7 +469,9 @@ fn build_embedder(args: &Args) -> Result<Box<dyn Embedder>> {
                 ))
             }
         }
-        other => Err(ElingError::InvalidInput(format!("unsupported embed provider: {other}"))),
+        other => Err(ElingError::InvalidInput(format!(
+            "unsupported embed provider: {other}"
+        ))),
     }
 }
 
@@ -775,7 +780,8 @@ fn format_session_content(date_iso: Option<&str>, turns: &[LongMemTurn]) -> Stri
         if text.is_empty() {
             continue;
         }
-        let role = match turn.role.to_lowercase().as_str() {
+        let role_lower = turn.role.to_lowercase();
+        let role = match role_lower.as_str() {
             "user" => "User",
             "assistant" => "Assistant",
             other => other,
@@ -877,9 +883,15 @@ fn render_markdown_summary(summary: &BenchSummary) -> String {
     let top_k = summary.top_k;
     let total_lookups = summary.embed_cache_hits + summary.embed_cache_misses;
 
-    let _ = writeln!(&mut out, "### LongMemEval Retrieval-Only Benchmark (`{prov}` / `{model}`)");
+    let _ = writeln!(
+        &mut out,
+        "### LongMemEval Retrieval-Only Benchmark (`{prov}` / `{model}`)"
+    );
     let _ = writeln!(&mut out);
-    let _ = writeln!(&mut out, "- **Evaluation Type**: Retrieval-only (no Reader LLM, no E2E QA)");
+    let _ = writeln!(
+        &mut out,
+        "- **Evaluation Type**: Retrieval-only (no Reader LLM, no E2E QA)"
+    );
     let _ = writeln!(
         &mut out,
         "- **Config**: `provider={prov}`, `model={model}`, `dims={dims_str}`, `sleep={sleep}`, \
@@ -898,7 +910,11 @@ fn render_markdown_summary(summary: &BenchSummary) -> String {
     );
     let _ = writeln!(&mut out, "|---|---:|---:|---:|---:|---:|---:|---:|");
     write_metric_row(&mut out, "**All (incl. `_abs`)**", &summary.all_cases);
-    write_metric_row(&mut out, "**Answerable (excl. `_abs`)**", &summary.answerable_cases);
+    write_metric_row(
+        &mut out,
+        "**Answerable (excl. `_abs`)**",
+        &summary.answerable_cases,
+    );
     for (qtype, report) in &summary.by_question_type {
         write_metric_row(&mut out, qtype, report);
     }
