@@ -29,6 +29,10 @@ impl TemporalIntent {
     pub fn has_explicit_window(&self) -> bool {
         !self.windows.is_empty()
     }
+
+    pub fn is_pinpoint_window(&self) -> bool {
+        self.windows.iter().any(|w| w.half_width_days <= 6.5)
+    }
 }
 
 pub fn parse_temporal_intent(query: &str, as_of: Option<&str>) -> TemporalIntent {

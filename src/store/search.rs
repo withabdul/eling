@@ -609,6 +609,29 @@ impl MemoryStore {
         Ok(None)
     }
 
+    pub fn user_digest_vector_for_record(
+        &self,
+        record_id: &str,
+        dims: usize,
+    ) -> Result<Option<Vec<f32>>> {
+        if dims == 0 {
+            return Ok(None);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT vector FROM memory_chunk_vectors
+             WHERE record_id = ?1 AND dims = ?2 AND is_user_chunk = 1
+             ORDER BY chunk_index ASC
+             LIMIT 1",
+        )?;
+        let mut rows =
+            stmt.query_map(params![record_id, dims as i64], |row| row.get::<_, Vec<u8>>(0))?;
+        if let Some(row) = rows.next() {
+            let blob = row?;
+            return Ok(Some(decode_f32_le_bytes(&blob)));
+        }
+        Ok(None)
+    }
+
     pub fn search_by_entities(
         &self,
         query: &str,
