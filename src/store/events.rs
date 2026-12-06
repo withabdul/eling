@@ -72,8 +72,9 @@ impl MemoryStore {
         let chunks = chunk_event_content(&input.content_raw, Some(&occurred_at));
         if !chunks.is_empty() {
             let mut chunk_stmt = tx.prepare(
-                "INSERT INTO fts_chunks (record_id, chunk_index, record_kind, scope_uri, content)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO fts_chunks (
+                    record_id, chunk_index, record_kind, scope_uri, is_user_chunk, content
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             for chunk in &chunks {
                 chunk_stmt.execute(params![
@@ -81,6 +82,7 @@ impl MemoryStore {
                     chunk.chunk_index as i64,
                     CandidateKind::RawEvent.as_str(),
                     input.scope_uri.as_str(),
+                    i64::from(chunk.is_user_digest),
                     chunk.fts_text,
                 ])?;
             }

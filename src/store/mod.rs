@@ -14,7 +14,8 @@ use crate::core::domain::{
 use crate::core::error::Result;
 
 pub use search::{
-    build_phrase_fts_query, build_safe_fts_query, is_retrieval_stopword, ChunkVectorEntry,
+    build_phrase_fts_query, build_safe_fts_query, extract_quoted_spans, is_retrieval_stopword,
+    ChunkVectorEntry,
 };
 
 pub struct MemoryStore {

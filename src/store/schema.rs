@@ -75,6 +75,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
     chunk_index UNINDEXED,
     record_kind UNINDEXED,
     scope_uri UNINDEXED,
+    is_user_chunk UNINDEXED,
     content,
     tokenize = 'porter unicode61'
 );
@@ -99,6 +100,7 @@ CREATE TABLE IF NOT EXISTS memory_chunk_vectors (
     model_name TEXT NOT NULL,
     dims INTEGER NOT NULL,
     vector BLOB NOT NULL,
+    is_user_chunk INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (record_id, chunk_index)
 );

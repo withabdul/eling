@@ -917,11 +917,12 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
             scope_uri: &scope,
             model_name: "test-model",
             vector: &vec_one,
+            is_user_chunk: c.is_user_digest,
         })
         .collect();
     store.upsert_chunk_vectors_batch(&entries)?;
 
-    let chunk_vec_hits = store.search_chunk_vectors(&vec_one, &scope, 5)?;
+    let chunk_vec_hits = store.search_chunk_vectors(&vec_one, &scope, 5, true)?;
     assert_eq!(chunk_vec_hits.len(), 1);
     assert_eq!(chunk_vec_hits[0].0, e_dentist.id);
 
@@ -954,6 +955,8 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
 
     let forget_report = store.forget_matching("crown checkup", &scope)?;
     assert_eq!(forget_report.deleted_events, 1);
-    assert!(store.search_chunk_vectors(&vec_one, &scope, 5)?.is_empty());
+    assert!(store
+        .search_chunk_vectors(&vec_one, &scope, 5, true)?
+        .is_empty());
     Ok(())
 }

@@ -5,15 +5,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::core::chunking::chunk_event_for_embedding;
 use crate::core::domain::{
-    now_iso8601, ItemType, MemoryEvent, NewMemoryItem, RelationKind, ScopeUri, VerificationStatus,
+    now_iso8601, CandidateKind, ItemType, MemoryEvent, NewMemoryItem, RelationKind, ScopeUri,
+    VerificationStatus,
 };
 use crate::core::error::Result;
 use crate::core::fast_path::sync_standing_rules_file;
 use crate::core::similarity::find_supersede_candidate;
-use crate::http::embedder::Embedder;
+use crate::http::embedder::{format_embedding_gemma_titled_document, Embedder};
 use crate::http::llm::LlmConsolidationClient;
-use crate::store::MemoryStore;
+use crate::store::{ChunkVectorEntry, MemoryStore};
 
 pub use curation::{apply_decay, cluster_and_prune_tool_failures, fold_episodic_notes};
 pub use heuristic::{anchor_relative_dates, passes_admission_gate, HeuristicConsolidator};
@@ -242,7 +244,10 @@ impl<'a> SleepConsolidator<'a> {
         if !unembedded.is_empty() {
             let texts: Vec<String> = unembedded.iter().map(|(_, _, _, t)| t.clone()).collect();
             let vectors = self.embedder.embed_documents(&texts)?;
-            for ((record_id, kind, scope, _), maybe_vec) in unembedded.into_iter().zip(vectors) {
+            let is_gemma = self.embedder.model_name().to_lowercase().contains("gemma");
+            for ((record_id, kind, scope, raw_content), maybe_vec) in
+                unembedded.into_iter().zip(vectors)
+            {
                 if let Some(vec) = maybe_vec {
                     match self.store.upsert_vector(
                         &record_id,
@@ -256,6 +261,47 @@ impl<'a> SleepConsolidator<'a> {
                             eprintln!(
                                 "eling warning: failed to store vector for {record_id}: {err}"
                             );
+                        }
+                    }
+                    if kind == CandidateKind::RawEvent {
+                        let chunks = chunk_event_for_embedding(&raw_content);
+                        if chunks.len() > 1 {
+                            let chunk_inputs: Vec<String> = chunks
+                                .iter()
+                                .map(|c| {
+                                    if is_gemma {
+                                        format_embedding_gemma_titled_document(&c.title, &c.text)
+                                    } else {
+                                        c.text.clone()
+                                    }
+                                })
+                                .collect();
+                            if let Ok(chunk_vecs) = self.embedder.embed_documents(&chunk_inputs) {
+                                let pairs: Vec<(usize, bool, Vec<f32>)> = chunks
+                                    .iter()
+                                    .zip(chunk_vecs)
+                                    .filter_map(|(c, v)| {
+                                        v.map(|vec| (c.chunk_index, c.is_user_digest, vec))
+                                    })
+                                    .collect();
+                                let entries: Vec<ChunkVectorEntry<'_>> = pairs
+                                    .iter()
+                                    .map(|(idx, is_user, vec)| ChunkVectorEntry {
+                                        record_id: &record_id,
+                                        chunk_index: *idx,
+                                        record_kind: CandidateKind::RawEvent,
+                                        scope_uri: &scope,
+                                        model_name: self.embedder.model_name(),
+                                        vector: vec.as_slice(),
+                                        is_user_chunk: *is_user,
+                                    })
+                                    .collect();
+                                if let Err(err) = self.store.upsert_chunk_vectors_batch(&entries) {
+                                    eprintln!(
+                                        "eling warning: failed to store chunk vectors for {record_id}: {err}"
+                                    );
+                                }
+                            }
                         }
                     }
                 }

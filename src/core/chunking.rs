@@ -7,6 +7,14 @@ const OVERLAP_CHARS: usize = 160;
 const USER_CONTEXT_PREVIEW_CHARS: usize = 220;
 const MAX_CHUNKS_PER_EVENT: usize = 24;
 
+const EMBED_USER_CHUNK_CHARS: usize = 1_000;
+const EMBED_EXCHANGE_CHUNK_CHARS: usize = 900;
+const EMBED_ASSISTANT_HEAD_CHARS: usize = 280;
+const EMBED_ASSISTANT_TAIL_CHARS: usize = 140;
+const EMBED_USER_MAX_IN_EXCHANGE: usize = 450;
+const EMBED_MAX_USER_CHUNKS: usize = 2;
+const EMBED_MAX_EXCHANGE_CHUNKS: usize = 3;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventChunk {
     pub chunk_index: usize,
@@ -77,7 +85,6 @@ pub fn chunk_event_content(content: &str, occurred_at: Option<&str>) -> Vec<Even
             .map(|t| t.body.chars().count())
             .sum();
         let total_chars: usize = turns.iter().map(|t| t.body.chars().count()).sum();
-
         let user_ratio = if total_chars > 0 {
             (user_chars as f64) / (total_chars as f64)
         } else {
@@ -138,6 +145,111 @@ pub fn chunk_event_content(content: &str, occurred_at: Option<&str>) -> Vec<Even
             }
         })
         .collect()
+}
+
+pub fn chunk_event_for_embedding(content: &str) -> Vec<EventChunk> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let stripped = strip_leading_iso_header(trimmed);
+    let turns = parse_dialogue_turns(stripped);
+    let mut raw_chunks: Vec<(String, String, bool)> = Vec::new();
+
+    if turns.len() >= 2 {
+        let user_combined = turns
+            .iter()
+            .filter(|t| t.role == TurnRole::User)
+            .map(|t| format!("User: {}", t.body.trim()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !user_combined.trim().is_empty() {
+            let user_slices = split_long_text(&user_combined, EMBED_USER_CHUNK_CHARS, 120);
+            for slice in user_slices.into_iter().take(EMBED_MAX_USER_CHUNKS) {
+                raw_chunks.push(("User statements".to_string(), slice, true));
+            }
+        }
+
+        let compact_exchanges: Vec<String> = turns
+            .iter()
+            .map(|t| match t.role {
+                TurnRole::User => {
+                    format!(
+                        "User: {}",
+                        truncate_on_word(&t.body, EMBED_USER_MAX_IN_EXCHANGE)
+                    )
+                }
+                TurnRole::Assistant => {
+                    format!("Assistant: {}", compact_assistant_turn(&t.body))
+                }
+                TurnRole::Other => truncate_on_word(&t.body, EMBED_USER_MAX_IN_EXCHANGE),
+            })
+            .collect();
+
+        let compact_doc = compact_exchanges.join("\n");
+        let exchange_slices = split_long_text(&compact_doc, EMBED_EXCHANGE_CHUNK_CHARS, 120);
+        let selected_exchanges = sample_even_slices(exchange_slices, EMBED_MAX_EXCHANGE_CHUNKS);
+        for slice in selected_exchanges {
+            raw_chunks.push(("Conversation".to_string(), slice, false));
+        }
+    } else if stripped.chars().count() <= EMBED_USER_CHUNK_CHARS {
+        raw_chunks.push(("Memory".to_string(), stripped.to_string(), false));
+    } else {
+        let slices = split_long_text(stripped, EMBED_EXCHANGE_CHUNK_CHARS, 120);
+        for slice in sample_even_slices(slices, EMBED_MAX_EXCHANGE_CHUNKS) {
+            raw_chunks.push(("Memory".to_string(), slice, false));
+        }
+    }
+
+    raw_chunks
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (title, text, is_user_digest))| EventChunk {
+            chunk_index: idx,
+            title,
+            fts_text: text.clone(),
+            text,
+            is_user_digest,
+        })
+        .collect()
+}
+
+fn compact_assistant_turn(body: &str) -> String {
+    let trimmed = body.trim();
+    let total = trimmed.chars().count();
+    let limit = EMBED_ASSISTANT_HEAD_CHARS + EMBED_ASSISTANT_TAIL_CHARS + 16;
+    if total <= limit {
+        return trimmed.to_string();
+    }
+    let head = truncate_on_word(trimmed, EMBED_ASSISTANT_HEAD_CHARS);
+    let tail_start = trimmed
+        .char_indices()
+        .nth(total.saturating_sub(EMBED_ASSISTANT_TAIL_CHARS))
+        .map(|(b, _)| b)
+        .unwrap_or(0);
+    let tail_raw = &trimmed[tail_start..];
+    let tail = match tail_raw.find(' ') {
+        Some(pos) if pos < tail_raw.len() / 2 => tail_raw[pos + 1..].trim(),
+        _ => tail_raw.trim(),
+    };
+    format!("{head} ... {tail}")
+}
+
+fn sample_even_slices(slices: Vec<String>, max_count: usize) -> Vec<String> {
+    if slices.len() <= max_count || max_count == 0 {
+        return slices;
+    }
+    if max_count == 1 {
+        return vec![slices[0].clone()];
+    }
+    let last = slices.len() - 1;
+    let mut out = Vec::with_capacity(max_count);
+    for i in 0..max_count {
+        let idx = (i * last) / (max_count - 1);
+        out.push(slices[idx].clone());
+    }
+    out
 }
 
 fn strip_leading_iso_header(text: &str) -> &str {
@@ -440,6 +552,26 @@ mod tests {
             .any(|c| c.is_user_digest && c.text.contains("Milo")));
         assert!(chunks.iter().all(|c| c.title.contains("May 20, 2023")));
         assert!(chunks.iter().all(|c| c.fts_text.contains("Saturday")));
+    }
+
+    #[test]
+    fn compact_embedding_chunks_are_bounded_and_date_agnostic() {
+        let long_assistant = "Detailed gardening soil advice and tips. ".repeat(60);
+        let session_a = format!(
+            "[2023-05-20T14:30:00Z]\n\
+             User: I love dark roast Ethiopian coffee.\n\
+             Assistant: {long_assistant}\n\
+             User: I brew with a V60."
+        );
+        let session_b = session_a.replace("2023-05-20T14:30:00Z", "2023-06-11T08:15:00Z");
+
+        let chunks_a = chunk_event_for_embedding(&session_a);
+        let chunks_b = chunk_event_for_embedding(&session_b);
+        assert_eq!(chunks_a, chunks_b);
+        assert!(chunks_a.len() <= 5);
+        assert!(chunks_a
+            .iter()
+            .any(|c| c.is_user_digest && c.text.contains("Ethiopian coffee")));
     }
 
     #[test]

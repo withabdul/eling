@@ -15,7 +15,7 @@ use crate::store::MemoryStore;
 
 pub use expand::{
     content_tokens, document_token_set, expand_query_terms, idf_weighted_coverage,
-    token_coverage_score,
+    proper_noun_tokens, token_coverage_score,
 };
 pub use facets::extract_query_facets;
 pub use render::{render_context_blocks, render_standing_rules_markdown};
@@ -63,13 +63,17 @@ impl<'a> HybridRetriever<'a> {
             .store
             .list_active_standing_rules(&query.scope_uri, 40)?;
         let candidate_pool = (query.limit.max(4) * 6).max(60);
+        let prefer_user_chunks = is_first_person_user_query(&query.text);
 
         let fts_doc_hits = self
             .store
             .search_fts(&query.text, &query.scope_uri, candidate_pool)?;
-        let fts_chunk_hits =
-            self.store
-                .search_fts_chunks(&query.text, &query.scope_uri, candidate_pool)?;
+        let fts_chunk_hits = self.store.search_fts_chunks(
+            &query.text,
+            &query.scope_uri,
+            candidate_pool,
+            prefer_user_chunks,
+        )?;
         let fts_phrase_hits =
             self.store
                 .search_fts_phrases(&query.text, &query.scope_uri, candidate_pool)?;
@@ -78,8 +82,12 @@ impl<'a> HybridRetriever<'a> {
             Some(ref qvec) => (
                 self.store
                     .search_vectors(qvec, &query.scope_uri, candidate_pool)?,
-                self.store
-                    .search_chunk_vectors(qvec, &query.scope_uri, candidate_pool)?,
+                self.store.search_chunk_vectors(
+                    qvec,
+                    &query.scope_uri,
+                    candidate_pool,
+                    prefer_user_chunks,
+                )?,
             ),
             None => (Vec::new(), Vec::new()),
         };
@@ -128,10 +136,12 @@ impl<'a> HybridRetriever<'a> {
                         entry.sqe = score;
                     }
                 }
-                for (id, kind, max_s, _) in
-                    self.store
-                        .search_fts_chunks(&expanded, &query.scope_uri, candidate_pool)?
-                {
+                for (id, kind, max_s, _) in self.store.search_fts_chunks(
+                    &expanded,
+                    &query.scope_uri,
+                    candidate_pool,
+                    prefer_user_chunks,
+                )? {
                     let entry = signals.entry((id, kind)).or_default();
                     if max_s > entry.sqe {
                         entry.sqe = max_s;
@@ -162,6 +172,7 @@ impl<'a> HybridRetriever<'a> {
                 &query.scope_uri,
                 candidate_pool,
                 has_dense,
+                prefer_user_chunks,
                 &mut signals,
             )?;
         }
@@ -263,6 +274,7 @@ impl<'a> HybridRetriever<'a> {
         }
 
         let q_tokens = content_tokens(&query.text);
+        let proper_nouns = proper_noun_tokens(&query.text);
         let doc_token_sets: Vec<HashSet<String>> = loaded_active
             .iter()
             .map(|c| document_token_set(&c.candidate.content))
@@ -279,7 +291,7 @@ impl<'a> HybridRetriever<'a> {
             let d_ch = dense_channel.get(&loaded.key).copied().unwrap_or(0.0);
             let l_ch = lex_channel.get(&loaded.key).copied().unwrap_or(0.0);
             let e_ch = entity_channel.get(&loaded.key).copied().unwrap_or(0.0);
-            let idf_cov = idf_weighted_coverage(&q_tokens, doc_tokens, &idf_map);
+            let idf_cov = idf_weighted_coverage(&q_tokens, doc_tokens, &idf_map, &proper_nouns);
 
             let mut score = if has_dense {
                 0.56 * d_ch + 0.25 * l_ch + 0.11 * idf_cov + 0.08 * (d_ch * l_ch).sqrt()
@@ -474,6 +486,7 @@ impl<'a> HybridRetriever<'a> {
         scope_uri: &crate::core::domain::ScopeUri,
         candidate_pool: usize,
         has_dense: bool,
+        prefer_user_chunks: bool,
         signals: &mut HashMap<(String, CandidateKind), CandidateSignals>,
     ) -> Result<()> {
         let sub_limit = (candidate_pool / 2).max(20);
@@ -485,7 +498,8 @@ impl<'a> HybridRetriever<'a> {
                 sub_signals.entry((id, kind)).or_default().fts_doc = score;
             }
             for (id, kind, max_s, top2_s) in
-                self.store.search_fts_chunks(facet, scope_uri, sub_limit)?
+                self.store
+                    .search_fts_chunks(facet, scope_uri, sub_limit, prefer_user_chunks)?
             {
                 let e = sub_signals.entry((id, kind)).or_default();
                 e.fts_chunk_max = max_s;
@@ -504,10 +518,12 @@ impl<'a> HybridRetriever<'a> {
                         sub_signals.entry((id, kind)).or_default().dense_doc = score;
                         facet_has_dense = true;
                     }
-                    for (id, kind, max_s, top2_s) in self
-                        .store
-                        .search_chunk_vectors(fvec, scope_uri, sub_limit)?
-                    {
+                    for (id, kind, max_s, top2_s) in self.store.search_chunk_vectors(
+                        fvec,
+                        scope_uri,
+                        sub_limit,
+                        prefer_user_chunks,
+                    )? {
                         let e = sub_signals.entry((id, kind)).or_default();
                         e.dense_chunk_max = max_s;
                         e.dense_chunk_top2 = top2_s;
@@ -541,6 +557,28 @@ impl<'a> HybridRetriever<'a> {
         }
         Ok(())
     }
+}
+
+fn is_first_person_user_query(query: &str) -> bool {
+    let lower = query.to_lowercase();
+    for assistant_cue in [
+        "you recommended",
+        "you suggested",
+        "you gave",
+        "you told",
+        "you listed",
+        "you mentioned",
+        "your recommendation",
+        "your suggestion",
+        "assistant",
+    ] {
+        if lower.contains(assistant_cue) {
+            return false;
+        }
+    }
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "i" | "my" | "me" | "mine" | "myself" | "saya" | "aku"))
 }
 
 fn rank_decay(rank: usize) -> f64 {

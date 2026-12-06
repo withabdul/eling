@@ -176,6 +176,7 @@ pub struct ChunkVectorEntry<'a> {
     pub scope_uri: &'a ScopeUri,
     pub model_name: &'a str,
     pub vector: &'a [f32],
+    pub is_user_chunk: bool,
 }
 
 impl MemoryStore {
@@ -226,14 +227,16 @@ impl MemoryStore {
         let updated_at = now_iso8601();
         self.conn.execute(
             "INSERT INTO memory_chunk_vectors (
-                record_id, chunk_index, record_kind, scope_uri, model_name, dims, vector, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                record_id, chunk_index, record_kind, scope_uri,
+                model_name, dims, vector, is_user_chunk, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(record_id, chunk_index) DO UPDATE SET
                 record_kind = excluded.record_kind,
                 scope_uri = excluded.scope_uri,
                 model_name = excluded.model_name,
                 dims = excluded.dims,
                 vector = excluded.vector,
+                is_user_chunk = excluded.is_user_chunk,
                 updated_at = excluded.updated_at",
             params![
                 entry.record_id,
@@ -243,6 +246,7 @@ impl MemoryStore {
                 entry.model_name,
                 normalized.len() as i64,
                 bytes,
+                i64::from(entry.is_user_chunk),
                 updated_at,
             ],
         )?;
@@ -259,14 +263,15 @@ impl MemoryStore {
             let mut stmt = tx.prepare(
                 "INSERT INTO memory_chunk_vectors (
                     record_id, chunk_index, record_kind, scope_uri,
-                    model_name, dims, vector, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    model_name, dims, vector, is_user_chunk, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(record_id, chunk_index) DO UPDATE SET
                     record_kind = excluded.record_kind,
                     scope_uri = excluded.scope_uri,
                     model_name = excluded.model_name,
                     dims = excluded.dims,
                     vector = excluded.vector,
+                    is_user_chunk = excluded.is_user_chunk,
                     updated_at = excluded.updated_at",
             )?;
             for entry in entries {
@@ -283,6 +288,7 @@ impl MemoryStore {
                     entry.model_name,
                     normalized.len() as i64,
                     bytes,
+                    i64::from(entry.is_user_chunk),
                     updated_at,
                 ])?;
             }
@@ -308,6 +314,7 @@ impl MemoryStore {
         query: &str,
         scope_uri: &ScopeUri,
         limit: usize,
+        prefer_user_chunks: bool,
     ) -> Result<Vec<(String, CandidateKind, f64, f64)>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -318,7 +325,7 @@ impl MemoryStore {
         let (exact, pattern) = scope_params(scope_uri);
         let raw_limit = (limit * 6).max(60);
         let mut stmt = self.conn.prepare(
-            "SELECT record_id, record_kind, bm25(fts_chunks) AS rank_score
+            "SELECT record_id, record_kind, is_user_chunk, bm25(fts_chunks) AS rank_score
              FROM fts_chunks
              WHERE fts_chunks MATCH ?1
                AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')
@@ -328,17 +335,21 @@ impl MemoryStore {
         let rows = stmt.query_map(params![fts_expr, exact, pattern, raw_limit as i64], |row| {
             let record_id: String = row.get(0)?;
             let kind_raw: String = row.get(1)?;
-            let bm25_val: f64 = row.get(2)?;
-            Ok((record_id, kind_raw, bm25_val))
+            let is_user: i64 = row.get(2)?;
+            let bm25_val: f64 = row.get(3)?;
+            Ok((record_id, kind_raw, is_user != 0, bm25_val))
         })?;
 
         let mut agg: HashMap<(String, CandidateKind), (f64, f64)> = HashMap::new();
         for row in rows {
-            let (record_id, kind_raw, bm25_val) = row?;
+            let (record_id, kind_raw, is_user, bm25_val) = row?;
             let Some(kind) = CandidateKind::parse(&kind_raw) else {
                 continue;
             };
-            let score = (-bm25_val).max(0.0);
+            let mut score = (-bm25_val).max(0.0);
+            if prefer_user_chunks && is_user {
+                score *= 1.16;
+            }
             update_top2(&mut agg, (record_id, kind), score);
         }
 
@@ -501,6 +512,7 @@ impl MemoryStore {
         query_vector: &[f32],
         scope_uri: &ScopeUri,
         limit: usize,
+        prefer_user_chunks: bool,
     ) -> Result<Vec<(String, CandidateKind, f64, f64)>> {
         if query_vector.is_empty() || limit == 0 {
             return Ok(Vec::new());
@@ -508,7 +520,7 @@ impl MemoryStore {
         let normalized_q = normalize_vector(query_vector, None);
         let (exact, pattern) = scope_params(scope_uri);
         let mut stmt = self.conn.prepare(
-            "SELECT record_id, record_kind, vector
+            "SELECT record_id, record_kind, is_user_chunk, vector
              FROM memory_chunk_vectors
              WHERE (scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\')
                AND dims = ?3",
@@ -516,18 +528,22 @@ impl MemoryStore {
         let rows = stmt.query_map(params![exact, pattern, normalized_q.len() as i64], |row| {
             let record_id: String = row.get(0)?;
             let kind_raw: String = row.get(1)?;
-            let blob: Vec<u8> = row.get(2)?;
-            Ok((record_id, kind_raw, blob))
+            let is_user: i64 = row.get(2)?;
+            let blob: Vec<u8> = row.get(3)?;
+            Ok((record_id, kind_raw, is_user != 0, blob))
         })?;
 
         let mut agg: HashMap<(String, CandidateKind), (f64, f64)> = HashMap::new();
         for row in rows {
-            let (record_id, kind_raw, blob) = row?;
+            let (record_id, kind_raw, is_user, blob) = row?;
             let Some(kind) = CandidateKind::parse(&kind_raw) else {
                 continue;
             };
-            let sim = dot_product_le_bytes(&normalized_q, &blob);
+            let mut sim = dot_product_le_bytes(&normalized_q, &blob);
             if sim > 0.0 {
+                if prefer_user_chunks && is_user {
+                    sim = (sim * 1.06).min(1.0);
+                }
                 update_top2(&mut agg, (record_id, kind), sim);
             }
         }
@@ -803,6 +819,23 @@ pub fn build_phrase_fts_query(raw: &str) -> Option<String> {
     let mut phrases: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
+    for quoted in extract_quoted_spans(raw) {
+        let words: Vec<String> = quoted
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .map(|w| w.trim().to_lowercase())
+            .filter(|w| w.len() >= 2)
+            .collect();
+        if words.len() >= 2 && words.len() <= 6 {
+            let key = words.join(" ");
+            if seen.insert(key.clone()) {
+                phrases.push(format!("\"{}\"", key.replace('"', "")));
+                if phrases.len() >= 14 {
+                    return Some(phrases.join(" OR "));
+                }
+            }
+        }
+    }
+
     for segment in raw.split([',', '.', '?', '!', ';', ':', '(', ')']) {
         let mut prev_content: Option<String> = None;
         for tok in segment.split(|c: char| !c.is_alphanumeric() && c != '_') {
@@ -825,7 +858,7 @@ pub fn build_phrase_fts_query(raw: &str) -> Option<String> {
                             prev.replace('"', ""),
                             lower.replace('"', "")
                         ));
-                        if phrases.len() >= 12 {
+                        if phrases.len() >= 14 {
                             return Some(phrases.join(" OR "));
                         }
                     }
@@ -840,6 +873,37 @@ pub fn build_phrase_fts_query(raw: &str) -> Option<String> {
     } else {
         Some(phrases.join(" OR "))
     }
+}
+
+pub fn extract_quoted_spans(raw: &str) -> Vec<String> {
+    let mut spans = Vec::new();
+    for quote_char in ['"', '\''] {
+        let chars: Vec<(usize, char)> = raw.char_indices().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i].1 == quote_char {
+                let prev_is_alnum = i > 0 && chars[i - 1].1.is_alphanumeric();
+                if !prev_is_alnum {
+                    let start_byte = chars[i].0 + quote_char.len_utf8();
+                    let mut j = i + 1;
+                    while j < chars.len() {
+                        let next_is_alnum = j + 1 < chars.len() && chars[j + 1].1.is_alphanumeric();
+                        if chars[j].1 == quote_char && !next_is_alnum {
+                            let inner = raw[start_byte..chars[j].0].trim();
+                            if inner.len() >= 3 && inner.len() <= 80 {
+                                spans.push(inner.to_string());
+                            }
+                            i = j;
+                            break;
+                        }
+                        j += 1;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    spans
 }
 
 fn update_top2(

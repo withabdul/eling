@@ -107,10 +107,31 @@ pub fn document_token_set(text: &str) -> HashSet<String> {
         .collect()
 }
 
+pub fn proper_noun_tokens(text: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for (idx, raw) in text.split_whitespace().enumerate() {
+        let cleaned = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        if cleaned.len() < 2 {
+            continue;
+        }
+        let lower = cleaned.to_lowercase();
+        if is_retrieval_stopword(&lower) {
+            continue;
+        }
+        let starts_upper = cleaned.chars().next().is_some_and(char::is_uppercase);
+        let has_internal_upper = cleaned.chars().skip(1).any(char::is_uppercase);
+        if (idx > 0 && starts_upper) || has_internal_upper {
+            out.insert(lower);
+        }
+    }
+    out
+}
+
 pub fn idf_weighted_coverage(
     query_tokens: &[String],
     doc_tokens: &HashSet<String>,
     idf_map: &HashMap<String, f64>,
+    proper_nouns: &HashSet<String>,
 ) -> f64 {
     if query_tokens.is_empty() || doc_tokens.is_empty() {
         return 0.0;
@@ -118,7 +139,12 @@ pub fn idf_weighted_coverage(
     let mut matched_weight = 0.0_f64;
     let mut total_weight = 0.0_f64;
     for tok in query_tokens {
-        let w = idf_map.get(tok).copied().unwrap_or(1.0);
+        let base_w = idf_map.get(tok).copied().unwrap_or(1.0);
+        let w = if proper_nouns.contains(tok) {
+            base_w * 1.45
+        } else {
+            base_w
+        };
         total_weight += w;
         if doc_tokens.contains(tok) || has_stem_prefix_match(tok, doc_tokens) {
             matched_weight += w;

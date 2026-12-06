@@ -16,9 +16,9 @@ on:
         type: string
         default: "500"
       shards:
-        description: Parallel shards for hybrid EmbeddingGemma-2 (1-10)
+        description: Parallel shards for hybrid EmbeddingGemma-2 (1-20)
         type: string
-        default: "10"
+        default: "20"
       hf_model:
         description: HuggingFace GGUF model spec for llama-server (270M text via --no-mmproj)
         type: string
@@ -66,7 +66,7 @@ jobs:
           SHARDS=$((RAW_SHARDS))
           LIMIT=$((RAW_LIMIT))
           if [ "$SHARDS" -lt 1 ]; then SHARDS=1; fi
-          if [ "$SHARDS" -gt 10 ]; then SHARDS=10; fi
+          if [ "$SHARDS" -gt 20 ]; then SHARDS=20; fi
           if [ "$LIMIT" -gt 0 ] && [ "$SHARDS" -gt "$LIMIT" ]; then SHARDS=$LIMIT; fi
           SHARDS_JSON=$(seq 0 $((SHARDS - 1)) | jq -cs '.')
           echo "shard_count=$SHARDS" >> "$GITHUB_OUTPUT"
@@ -241,9 +241,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .bench-cache/embed-cache
-          key: embed-cache-v2c-${{ inputs.hf_model }}-${{ inputs.embed_dims || 'full' }}-n${{ inputs.limit }}-s${{ needs.prepare.outputs.shard_count }}-i${{ matrix.shard }}
+          key: embed-cache-v3c-${{ inputs.hf_model }}-${{ inputs.embed_dims || 'full' }}-n${{ inputs.limit }}-s${{ needs.prepare.outputs.shard_count }}-i${{ matrix.shard }}
           restore-keys: |
-            embed-cache-v2c-${{ inputs.hf_model }}-${{ inputs.embed_dims || 'full' }}-
+            embed-cache-v3c-${{ inputs.hf_model }}-${{ inputs.embed_dims || 'full' }}-
 
       - name: Run Hybrid EmbeddingGemma-2 shard
         shell: bash
@@ -275,6 +275,8 @@ jobs:
             -c 8192 \
             -b 8192 \
             -ub 8192 \
+            -np 4 \
+            -fa on \
             -t "$(nproc)" \
             > shard-out/llama-server.log 2>&1 &
           SERVER_PID=$!

@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
-use crate::store::is_retrieval_stopword;
+use crate::store::{extract_quoted_spans, is_retrieval_stopword};
 
-const MAX_FACETS: usize = 3;
+const MAX_FACETS: usize = 4;
 
 const CLAUSE_SEPARATORS: &[&str] = &[
     " before or after ",
@@ -28,6 +28,11 @@ const BOILERPLATE_PREFIXES: &[&str] = &[
     "how long passed between",
     "how long between",
     "how much time passed between",
+    "how many months before",
+    "how many days before",
+    "how many weeks before",
+    "how long before",
+    "how long have i been",
     "compare the",
     "compare",
     "what is the difference between",
@@ -50,12 +55,17 @@ pub fn extract_query_facets(query: &str) -> Vec<String> {
         return Vec::new();
     }
 
+    if let Some(quoted_facets) = extract_quoted_entity_facets(trimmed) {
+        return quoted_facets;
+    }
+
     if let Some(choice_facets) = extract_comma_choice_facets(trimmed) {
         return choice_facets;
     }
 
     let lower = trimmed.to_lowercase();
     let mut raw_clauses: Vec<String> = Vec::new();
+    let mut allow_single_token = false;
 
     if lower.len() == trimmed.len() {
         if let Some(between_idx) = lower.find(" between ") {
@@ -74,13 +84,19 @@ pub fn extract_query_facets(query: &str) -> Vec<String> {
         for sep in CLAUSE_SEPARATORS {
             if let Some(parts) = split_case_insensitive(trimmed, sep) {
                 if parts.len() >= 2 {
-                    let valid_parts: Vec<String> = parts
-                        .into_iter()
-                        .map(|p| clean_clause(&p))
-                        .filter(|p| content_token_set(p).len() >= 2)
+                    let is_temporal_split = *sep == " before " || *sep == " after ";
+                    let cleaned_parts: Vec<String> =
+                        parts.into_iter().map(|p| clean_clause(&p)).collect();
+                    let counts: Vec<usize> = cleaned_parts
+                        .iter()
+                        .map(|p| content_token_set(p).len())
                         .collect();
-                    if valid_parts.len() >= 2 {
-                        raw_clauses = valid_parts;
+                    let strong_count = counts.iter().filter(|&&c| c >= 2).count();
+                    let min_count = counts.iter().copied().min().unwrap_or(0);
+                    let temporal_ok = is_temporal_split && strong_count >= 1 && min_count >= 1;
+                    if strong_count >= 2 || temporal_ok {
+                        raw_clauses = cleaned_parts;
+                        allow_single_token = is_temporal_split;
                         break;
                     }
                 }
@@ -95,11 +111,12 @@ pub fn extract_query_facets(query: &str) -> Vec<String> {
     let mut facets: Vec<String> = Vec::new();
     let mut facet_tokens: Vec<HashSet<String>> = Vec::new();
     let full_tokens = content_token_set(trimmed);
+    let min_tok = if allow_single_token { 1 } else { 2 };
 
     for clause in raw_clauses {
         let cleaned = clean_clause(&clause);
         let tokens = content_token_set(&cleaned);
-        if tokens.len() < 2 {
+        if tokens.len() < min_tok {
             continue;
         }
         if !full_tokens.is_empty() && tokens.len() >= full_tokens.len() {
@@ -125,6 +142,57 @@ pub fn extract_query_facets(query: &str) -> Vec<String> {
     } else {
         Vec::new()
     }
+}
+
+fn extract_quoted_entity_facets(trimmed: &str) -> Option<Vec<String>> {
+    let spans = extract_quoted_spans(trimmed);
+    let mut unique: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for s in spans {
+        let key = s.to_lowercase();
+        if !content_token_set(&s).is_empty() && seen.insert(key) {
+            unique.push(s);
+            if unique.len() >= MAX_FACETS {
+                break;
+            }
+        }
+    }
+    if unique.len() < 2 {
+        return None;
+    }
+
+    let mut stripped_context = trimmed.to_string();
+    for span in &unique {
+        stripped_context = stripped_context.replace(span, " ");
+    }
+    let context_words: Vec<&str> = stripped_context
+        .split_whitespace()
+        .filter(|w| {
+            let clean = w
+                .trim_matches([',', ':', ';', '"', '\'', '(', ')', '?', '.'])
+                .to_lowercase();
+            clean.len() >= 3
+                && !is_retrieval_stopword(&clean)
+                && !matches!(
+                    clean.as_str(),
+                    "first" | "total" | "weeks" | "months" | "days" | "order"
+                )
+        })
+        .take(3)
+        .collect();
+    let prefix = context_words.join(" ");
+
+    let facets = unique
+        .into_iter()
+        .map(|span| {
+            if prefix.is_empty() {
+                span
+            } else {
+                format!("{prefix} {span}")
+            }
+        })
+        .collect();
+    Some(facets)
 }
 
 fn extract_comma_choice_facets(trimmed: &str) -> Option<Vec<String>> {
@@ -272,6 +340,17 @@ mod tests {
         assert!(facets[0].to_lowercase().contains("tomatoes"));
         assert!(facets[1].to_lowercase().contains("seeds"));
         assert!(facets[1].to_lowercase().contains("marigolds"));
+    }
+
+    #[test]
+    fn decomposes_multiple_quoted_titles_into_distinct_facets() {
+        let facets = extract_query_facets(
+            "How many weeks in total did I spend on 'The Nightingale' and 'Sapiens' and 'The Power'?",
+        );
+        assert_eq!(facets.len(), 3);
+        assert!(facets[0].contains("The Nightingale"));
+        assert!(facets[1].contains("Sapiens"));
+        assert!(facets[2].contains("The Power"));
     }
 
     #[test]

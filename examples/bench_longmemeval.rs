@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use eling::core::chunking::chunk_event_content;
+use eling::core::chunking::chunk_event_for_embedding;
 use eling::core::domain::{
     sha256_hex, CandidateKind, NewEvent, RecallQuery, ScopeUri, ScoredCandidate, VerificationStatus,
 };
@@ -71,10 +71,10 @@ struct Args {
     #[arg(long, default_value_t = 16)]
     embed_batch_size: usize,
 
-    #[arg(long, default_value_t = 14_000)]
+    #[arg(long, default_value_t = 12_000)]
     embed_batch_chars: usize,
 
-    #[arg(long, default_value_t = 3_000)]
+    #[arg(long, default_value_t = 2_000)]
     embed_max_chars: usize,
 
     #[arg(long)]
@@ -267,6 +267,7 @@ struct BenchSummary {
 struct ChunkEmbedTarget {
     event_id: String,
     chunk_index: usize,
+    is_user_chunk: bool,
     cache_key: String,
     text: String,
 }
@@ -686,7 +687,7 @@ fn evaluate_case(
         event_to_session.insert(evt.id.clone(), session_id);
 
         if use_embeddings {
-            let chunks = chunk_event_content(&content, date_iso.as_deref());
+            let chunks = chunk_event_for_embedding(&content);
             for chunk in chunks {
                 let body = truncate_utf8(&chunk.text, args.embed_max_chars);
                 let payload = if is_gemma {
@@ -695,10 +696,11 @@ fn evaluate_case(
                     format!("{}\n{}", chunk.title, body)
                 };
                 let hash = sha256_hex(&payload);
-                let cache_key = format!("v2c:{}:{dims_tag}:{hash}", embedder.model_name());
+                let cache_key = format!("v3c:{}:{dims_tag}:{hash}", embedder.model_name());
                 chunk_targets.push(ChunkEmbedTarget {
                     event_id: evt.id.clone(),
                     chunk_index: chunk.chunk_index,
+                    is_user_chunk: chunk.is_user_digest,
                     cache_key,
                     text: payload,
                 });
@@ -833,6 +835,7 @@ fn populate_chunk_embeddings(
                 scope_uri: scope,
                 model_name,
                 vector: vec.as_slice(),
+                is_user_chunk: target.is_user_chunk,
             });
         }
     }
