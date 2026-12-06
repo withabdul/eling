@@ -8,6 +8,7 @@ pub struct TemporalWindow {
     pub end: DateTime<Utc>,
     pub half_width_days: f64,
     pub month_hint: Option<u32>,
+    pub is_range_filter: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -30,8 +31,8 @@ impl TemporalIntent {
         !self.windows.is_empty()
     }
 
-    pub fn is_pinpoint_window(&self) -> bool {
-        self.windows.iter().any(|w| w.half_width_days <= 6.5)
+    pub fn has_range_filter(&self) -> bool {
+        self.windows.iter().any(|w| w.is_range_filter)
     }
 }
 
@@ -165,6 +166,7 @@ fn extract_iso_dates(lower: &str, intent: &mut TemporalIntent) {
                         end: dt + Duration::days(2),
                         half_width_days: 4.0,
                         month_hint: Some(nd.month()),
+                        is_range_filter: false,
                     });
                 }
             }
@@ -219,6 +221,7 @@ fn extract_month_windows(
                         end: dt + Duration::days(2),
                         half_width_days: 4.0,
                         month_hint: Some(month),
+                        is_range_filter: false,
                     });
                     continue;
                 }
@@ -235,6 +238,7 @@ fn extract_month_windows(
                     end: end_dt + Duration::hours(23) + Duration::minutes(59),
                     half_width_days: 12.0,
                     month_hint: Some(month),
+                    is_range_filter: true,
                 });
             }
         }
@@ -257,6 +261,7 @@ fn extract_relative_windows(
             end: now_dt - Duration::days(1),
             half_width_days: 2.5,
             month_hint: None,
+            is_range_filter: false,
         });
     } else if lower.contains("yesterday") || lower.contains("kemarin") {
         intent.windows.push(TemporalWindow {
@@ -264,6 +269,7 @@ fn extract_relative_windows(
             end: now_dt,
             half_width_days: 2.5,
             month_hint: None,
+            is_range_filter: false,
         });
     }
 
@@ -273,6 +279,7 @@ fn extract_relative_windows(
             end: now_dt - Duration::days(1),
             half_width_days: 4.0,
             month_hint: None,
+            is_range_filter: false,
         });
     }
 
@@ -287,6 +294,7 @@ fn extract_relative_windows(
             end: now_dt - Duration::days(3),
             half_width_days: 5.0,
             month_hint: None,
+            is_range_filter: false,
         });
     } else if lower.contains("this week") || lower.contains("minggu ini") {
         intent.windows.push(TemporalWindow {
@@ -294,6 +302,7 @@ fn extract_relative_windows(
             end: now_dt,
             half_width_days: 4.0,
             month_hint: None,
+            is_range_filter: true,
         });
     }
 
@@ -308,6 +317,7 @@ fn extract_relative_windows(
             end: now_dt + Duration::days(1),
             half_width_days: 12.0,
             month_hint: None,
+            is_range_filter: true,
         });
     } else if lower.contains("last month")
         || lower.contains("past month")
@@ -330,6 +340,7 @@ fn extract_relative_windows(
                 end: e + Duration::hours(23),
                 half_width_days: 12.0,
                 month_hint: Some(prev_m),
+                is_range_filter: false,
             });
         }
     } else if lower.contains("this month") || lower.contains("bulan ini") {
@@ -341,6 +352,7 @@ fn extract_relative_windows(
                 end: now_dt,
                 half_width_days: 10.0,
                 month_hint: Some(now_dt.month()),
+                is_range_filter: true,
             });
         }
     }
@@ -362,6 +374,7 @@ fn extract_relative_windows(
                         end: now_dt + Duration::days(1),
                         half_width_days: ((days as f64) * 0.25).clamp(4.0, 20.0),
                         month_hint: None,
+                        is_range_filter: true,
                     });
                 }
             }
@@ -379,6 +392,7 @@ fn extract_relative_windows(
                     end: center + Duration::days(2),
                     half_width_days: 3.5,
                     month_hint: None,
+                    is_range_filter: false,
                 });
             }
         }
@@ -412,6 +426,7 @@ fn extract_relative_windows(
             end: center + Duration::days(pad_days),
             half_width_days: half_w,
             month_hint: None,
+            is_range_filter: false,
         });
     }
 }

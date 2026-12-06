@@ -295,7 +295,7 @@ impl<'a> HybridRetriever<'a> {
             let idf_cov = idf_weighted_coverage(&q_tokens, doc_tokens, &idf_map, &proper_nouns);
 
             let mut score = if has_dense {
-                0.60 * d_ch + 0.23 * l_ch + 0.09 * idf_cov + 0.08 * (d_ch * l_ch).sqrt()
+                0.64 * d_ch + 0.20 * l_ch + 0.08 * idf_cov + 0.08 * (d_ch * l_ch).sqrt()
             } else {
                 0.72 * l_ch + 0.28 * idf_cov
             };
@@ -333,10 +333,10 @@ impl<'a> HybridRetriever<'a> {
             .fold(0.0_f64, f64::max);
 
         if temporal_intent.has_signal() && max_pre_temporal > 0.0 {
-            let (temp_weight, rel_exp) = if temporal_intent.is_pinpoint_window() {
-                (0.09, 2.2)
+            let (temp_weight, rel_exp) = if temporal_intent.has_range_filter() {
+                (0.14, 1.3)
             } else if temporal_intent.has_explicit_window() {
-                (0.06, 2.4)
+                (0.08, 2.3)
             } else {
                 (0.04, 2.4)
             };
@@ -355,30 +355,29 @@ impl<'a> HybridRetriever<'a> {
         }
 
         let is_recommendation = is_recommendation_query(&query.text);
-        if let Some(ref qvec) = query_vector {
-            if has_dense && loaded_active.len() >= 3 {
-                let (prf_channel, cluster_channel) = self.compute_prf_and_cluster_channels(
-                    qvec,
-                    &query.scope_uri,
-                    candidate_pool,
-                    prefer_user_chunks,
-                    &loaded_active,
-                    &dense_channel,
-                    &signals,
-                )?;
-                let prf_weight = if is_recommendation { 0.05 } else { 0.08 };
-                for loaded in &mut loaded_active {
-                    let prf_s = prf_channel.get(&loaded.key).copied().unwrap_or(0.0);
-                    if prf_s > 0.0 {
-                        loaded.candidate.score += prf_weight * prf_s;
-                    }
-                    if !is_recommendation {
+        if !is_recommendation {
+            if let Some(ref qvec) = query_vector {
+                if has_dense && loaded_active.len() >= 3 {
+                    let (prf_channel, cluster_channel) = self.compute_prf_and_cluster_channels(
+                        qvec,
+                        &query.scope_uri,
+                        candidate_pool,
+                        prefer_user_chunks,
+                        &loaded_active,
+                        &dense_channel,
+                        &signals,
+                    )?;
+                    for loaded in &mut loaded_active {
+                        let prf_s = prf_channel.get(&loaded.key).copied().unwrap_or(0.0);
+                        if prf_s > 0.0 {
+                            loaded.candidate.score += 0.08 * prf_s;
+                        }
                         let cluster_s = cluster_channel.get(&loaded.key).copied().unwrap_or(0.0);
                         if cluster_s > 0.0 {
                             let d_ch = dense_channel.get(&loaded.key).copied().unwrap_or(0.0);
                             let l_ch = lex_channel.get(&loaded.key).copied().unwrap_or(0.0);
                             if d_ch >= 0.22 || l_ch >= 0.18 || cluster_s >= 0.44 {
-                                loaded.candidate.score += 0.24 * cluster_s;
+                                loaded.candidate.score += 0.25 * cluster_s;
                             }
                         }
                     }
@@ -643,19 +642,17 @@ impl<'a> HybridRetriever<'a> {
                 .best_vector_for_record(&cand.candidate.id, qvec)?;
             if let Some(vec) = best_vec {
                 if vec.len() == qvec.len() {
-                    if idx == 0 {
-                        let digest = self
-                            .store
-                            .user_digest_vector_for_record(&cand.candidate.id, qvec.len())?;
-                        if let Some(dvec) = digest {
-                            if dvec.len() == qvec.len() && vec_dot(&vec, &dvec) < 0.98 {
-                                extra_anchor_vecs.push((
-                                    idx,
-                                    cand.key.clone(),
-                                    dvec,
-                                    eff_weight * 0.90,
-                                ));
-                            }
+                    let digest = self
+                        .store
+                        .user_digest_vector_for_record(&cand.candidate.id, qvec.len())?;
+                    if let Some(dvec) = digest {
+                        if dvec.len() == qvec.len() && vec_dot(&vec, &dvec) < 0.98 {
+                            extra_anchor_vecs.push((
+                                idx,
+                                cand.key.clone(),
+                                dvec,
+                                eff_weight * 0.88,
+                            ));
                         }
                     }
                     anchors.push((idx, cand.key.clone(), vec, eff_weight));
