@@ -66,6 +66,14 @@ impl<'a> HybridRetriever<'a> {
                     let Some(item) = self.store.get_item(&id)? else {
                         continue;
                     };
+                    if !item.source_event_ids.is_empty()
+                        && item
+                            .source_event_ids
+                            .iter()
+                            .all(|src| already_injected.contains(src))
+                    {
+                        continue;
+                    }
                     if !is_item_visible(&item, query.as_of.as_deref()) {
                         if item.status == ItemStatus::Superseded {
                             for src in item.source_event_ids {

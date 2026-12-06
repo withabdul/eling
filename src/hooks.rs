@@ -151,12 +151,13 @@ pub fn handle_pre_invocation(
     ctx: &HookContext,
     scope_override: Option<&ScopeUri>,
 ) -> Result<PreInvocationOutput> {
-    let user_input = input
+    let raw_input = input
         .common
         .last_user_input
         .as_deref()
-        .unwrap_or("")
-        .trim();
+        .unwrap_or("");
+    let cleaned_input = sanitize_transcript_content(raw_input);
+    let user_input = cleaned_input.as_str();
     if user_input.is_empty() {
         return Ok(PreInvocationOutput::default());
     }
@@ -168,39 +169,40 @@ pub fn handle_pre_invocation(
         .as_deref()
         .unwrap_or("default-session");
     let invocation_num = input.invocation_num.unwrap_or(1);
+    if invocation_num > 1 {
+        return Ok(PreInvocationOutput::default());
+    }
 
     let mut messages: Vec<String> = Vec::new();
-    if invocation_num == 1 {
-        match execute_fast_path(
-            store,
-            &scope,
-            session_id,
-            user_input,
-            ctx.rules_md_path.as_deref(),
-        )? {
-            FastPathOutcome::Remembered { item, .. } => {
-                messages.push(format!(
-                    "[ELING FAST-PATH] Stored active {}: {}",
-                    item.item_type.as_str(),
-                    item.content
-                ));
-            }
-            FastPathOutcome::Forgotten { target, report } => {
-                messages.push(format!(
-                    "[ELING FAST-PATH] Scrubbed memory matching '{}' (events={}, items={}, repaired={}).",
-                    target, report.deleted_events, report.deleted_items, report.repaired_items
-                ));
-                return Ok(PreInvocationOutput {
-                    inject_steps: vec![SystemMessageStep {
-                        system_message: SystemMessageBody {
-                            system_message: messages.join("\n"),
-                        },
-                    }],
-                    termination_behavior: String::new(),
-                });
-            }
-            FastPathOutcome::None => {}
+    match execute_fast_path(
+        store,
+        &scope,
+        session_id,
+        user_input,
+        ctx.rules_md_path.as_deref(),
+    )? {
+        FastPathOutcome::Remembered { item, .. } => {
+            messages.push(format!(
+                "[ELING FAST-PATH] Stored active {}: {}",
+                item.item_type.as_str(),
+                item.content
+            ));
         }
+        FastPathOutcome::Forgotten { target, report } => {
+            messages.push(format!(
+                "[ELING FAST-PATH] Scrubbed memory matching '{}' (events={}, items={}, repaired={}).",
+                target, report.deleted_events, report.deleted_items, report.repaired_items
+            ));
+            return Ok(PreInvocationOutput {
+                inject_steps: vec![SystemMessageStep {
+                    system_message: SystemMessageBody {
+                        system_message: messages.join("\n"),
+                    },
+                }],
+                termination_behavior: String::new(),
+            });
+        }
+        FastPathOutcome::None => {}
     }
 
     let mut recall_query = RecallQuery::new(user_input, scope);
@@ -259,14 +261,14 @@ pub fn handle_stop(
 
     if !ingested_any {
         if let Some(ref last_input) = input.common.last_user_input {
-            let trimmed = last_input.trim();
+            let trimmed = sanitize_transcript_content(last_input);
             if !trimmed.is_empty() {
-                let idemp = format!("{session_id}:stop:{}", sha256_hex(trimmed));
+                let idemp = format!("{session_id}:stop:{}", sha256_hex(&trimmed));
                 let _ = store.append_event(NewEvent {
                     session_id: session_id.to_string(),
                     scope_uri: scope,
                     author_id: "user".to_string(),
-                    content_raw: trimmed.to_string(),
+                    content_raw: trimmed,
                     occurred_at: None,
                     verification_status: VerificationStatus::Unverified,
                     idempotency_key: Some(idemp),
@@ -433,11 +435,42 @@ fn extract_transcript_entry(line: &str) -> Option<(String, String, Option<String
             _ => None,
         })?;
 
-    if content.is_empty() {
+    let cleaned = sanitize_transcript_content(&content);
+    if cleaned.is_empty() {
         return None;
     }
 
-    Some((author, content, occurred_at))
+    Some((author, cleaned, occurred_at))
+}
+
+pub fn sanitize_transcript_content(raw: &str) -> String {
+    let mut text = strip_xml_block(raw, "ADDITIONAL_METADATA");
+    text = strip_xml_block(&text, "SYSTEM_MESSAGE");
+    text = strip_xml_block(&text, "USER_SETTINGS_CHANGE");
+    text = text
+        .replace("<USER_REQUEST>", "")
+        .replace("</USER_REQUEST>", "");
+    let trimmed = text.trim();
+    if trimmed.starts_with("[RETRIEVED EVIDENCE") || trimmed.starts_with("[ELING FAST-PATH]") {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
+fn strip_xml_block(input: &str, tag: &str) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = input.to_string();
+    while let Some(start) = out.find(&open) {
+        if let Some(rel_end) = out[start..].find(&close) {
+            let end = start + rel_end + close.len();
+            out.replace_range(start..end, "");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+    out
 }
 
 fn format_tool_receipt(tool_name: &str, args: Option<&Value>) -> Option<String> {

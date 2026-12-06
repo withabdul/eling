@@ -11,8 +11,9 @@ use eling::embedder::{Embedder, NoopEmbedder};
 use eling::error::Result;
 use eling::fast_path::{detect_directive, execute_fast_path, FastPathDirective, FastPathOutcome};
 use eling::hooks::{
-    handle_post_tool_use, handle_pre_invocation, handle_stop, CommonHookInput, HookContext,
-    PostToolUseInput, PreInvocationInput, StopHookInput, ToolCallPayload,
+    handle_post_tool_use, handle_pre_invocation, handle_stop, sanitize_transcript_content,
+    CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput, StopHookInput,
+    ToolCallPayload,
 };
 use eling::mcp::McpServer;
 use eling::retrieval::HybridRetriever;
@@ -539,5 +540,88 @@ fn mcp_stdio_protocol_serves_initialize_list_and_three_tools() -> Result<()> {
         .as_str()
         .unwrap_or("")
         .contains("deleted_events=1"));
+    Ok(())
+}
+
+#[test]
+fn hooks_sanitize_xml_wrappers_and_skip_re_injection_mid_turn() -> Result<()> {
+    let raw = "<USER_REQUEST>\nUse llama-server Vulkan on Intel Core 5\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-06T16:35:11+07:00.\n</ADDITIONAL_METADATA>";
+    assert_eq!(
+        sanitize_transcript_content(raw),
+        "Use llama-server Vulkan on Intel Core 5"
+    );
+    assert_eq!(
+        sanitize_transcript_content("[RETRIEVED EVIDENCE — CHRONOLOGICAL]\n- item"),
+        ""
+    );
+
+    let dir = tempdir()?;
+    let db_path = dir.path().join("memory.db");
+    let store = MemoryStore::open(&db_path)?;
+    let mut ctx = HookContext::new(db_path, None);
+    ctx.spawn_sleep = false;
+
+    let scope = ScopeUri::default_personal("eling");
+    let evt = store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Use llama-server Vulkan for EmbeddingGemma 2".to_string(),
+        occurred_at: Some("2026-12-06T09:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+
+    let common = CommonHookInput {
+        conversation_id: Some("conv-dedupe".to_string()),
+        workspace_paths: Some(vec!["D:/withabdul/projects/eling".to_string()]),
+        last_user_input: Some("llama-server Vulkan".to_string()),
+        ..CommonHookInput::default()
+    };
+
+    let inv1 = handle_pre_invocation(
+        &store,
+        &NoopEmbedder,
+        &PreInvocationInput {
+            common: common.clone(),
+            invocation_num: Some(1),
+            initial_num_steps: Some(1),
+        },
+        &ctx,
+        None,
+    )?;
+    assert_eq!(inv1.inject_steps.len(), 1);
+
+    let inv2 = handle_pre_invocation(
+        &store,
+        &NoopEmbedder,
+        &PreInvocationInput {
+            common,
+            invocation_num: Some(2),
+            initial_num_steps: Some(3),
+        },
+        &ctx,
+        None,
+    )?;
+    assert!(inv2.inject_steps.is_empty());
+
+    let _item = store.insert_item(NewMemoryItem {
+        item_type: ItemType::EpisodicNote,
+        scope_uri: scope.clone(),
+        content: "Use llama-server Vulkan for EmbeddingGemma 2".to_string(),
+        source_event_ids: vec![evt.id],
+        valid_from: Some("2026-12-06T09:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.9,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+
+    let retriever = HybridRetriever::new(&store, &NoopEmbedder);
+    let mut query = RecallQuery::new("llama-server Vulkan", scope);
+    query.conversation_id = Some("conv-dedupe".to_string());
+    let after_sleep = retriever.recall(&query)?;
+    assert!(after_sleep.raw_evidence.is_empty());
+    assert!(after_sleep.distilled_notes.is_empty());
     Ok(())
 }

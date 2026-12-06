@@ -291,12 +291,25 @@ impl Embedder for OpenAiEmbedder {
     }
 
     fn embed_query(&self, text: &str) -> Result<Option<Vec<f32>>> {
-        let mut results = self.call_embed(&[text.trim().to_string()])?;
+        let formatted = if self.model.to_lowercase().contains("gemma") {
+            format_embedding_gemma_query(text)
+        } else {
+            text.trim().to_string()
+        };
+        let mut results = self.call_embed(&[formatted])?;
         Ok(results.pop().flatten())
     }
 
     fn embed_documents(&self, texts: &[String]) -> Result<Vec<Option<Vec<f32>>>> {
-        self.call_embed(texts)
+        let formatted: Vec<String> = if self.model.to_lowercase().contains("gemma") {
+            texts
+                .iter()
+                .map(|t| format_embedding_gemma_document(t))
+                .collect()
+        } else {
+            texts.to_vec()
+        };
+        self.call_embed(&formatted)
     }
 }
 

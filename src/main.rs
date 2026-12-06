@@ -177,7 +177,7 @@ fn run() -> Result<()> {
         Commands::Hook { event } => {
             let mut stdin_buf = String::new();
             io::stdin().read_to_string(&mut stdin_buf)?;
-            let trimmed = stdin_buf.trim();
+            let trimmed = stdin_buf.trim_start_matches('\u{feff}').trim();
             let raw = if trimmed.is_empty() { "{}" } else { trimmed };
             let ctx = HookContext::new(db_path, rules_md_path);
             let scope_override = cli.scope.as_deref().and_then(|s| ScopeUri::parse(s).ok());
