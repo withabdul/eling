@@ -722,7 +722,7 @@ fn evaluate_case(
     query.limit = args.top_k;
     query.raw_slot_limit = args.top_k;
     query.recent_turns_limit = 0;
-    query.as_of = parse_longmem_date(&case.question_date, "59");
+    query.reference_time = parse_longmem_date(&case.question_date, "59");
 
     let retriever = HybridRetriever::new(&store, embedder);
     let recalled = retriever.recall(&query)?;

@@ -50,6 +50,10 @@ pub fn extract_query_facets(query: &str) -> Vec<String> {
         return Vec::new();
     }
 
+    if let Some(choice_facets) = extract_comma_choice_facets(trimmed) {
+        return choice_facets;
+    }
+
     let lower = trimmed.to_lowercase();
     let mut raw_clauses: Vec<String> = Vec::new();
 
@@ -121,6 +125,45 @@ pub fn extract_query_facets(query: &str) -> Vec<String> {
     } else {
         Vec::new()
     }
+}
+
+fn extract_comma_choice_facets(trimmed: &str) -> Option<Vec<String>> {
+    let comma_idx = trimmed.rfind(',')?;
+    let stem = clean_clause(&trimmed[..comma_idx]);
+    let options_part = trimmed[comma_idx + 1..].trim();
+    let options = split_case_insensitive(options_part, " or ")?;
+    if options.len() != 2 {
+        return None;
+    }
+
+    let opt_a = clean_clause(&options[0]);
+    let opt_b = clean_clause(&options[1]);
+    let tok_a = content_token_set(&opt_a);
+    let tok_b = content_token_set(&opt_b);
+    if tok_a.is_empty() || tok_b.is_empty() || tok_a == tok_b {
+        return None;
+    }
+
+    let stem_words: Vec<&str> = stem
+        .split_whitespace()
+        .filter(|w| {
+            let clean = w
+                .trim_matches([',', ':', ';', '"', '\'', '(', ')', '?', '.'])
+                .to_lowercase();
+            clean.len() >= 2 && !is_retrieval_stopword(&clean) && clean != "first"
+        })
+        .take(5)
+        .collect();
+
+    if stem_words.is_empty() {
+        if tok_a.len() >= 2 && tok_b.len() >= 2 {
+            return Some(vec![opt_a, opt_b]);
+        }
+        return None;
+    }
+
+    let prefix = stem_words.join(" ");
+    Some(vec![format!("{prefix} {opt_a}"), format!("{prefix} {opt_b}")])
 }
 
 fn split_case_insensitive(text: &str, sep_lower: &str) -> Option<Vec<String>> {
@@ -215,6 +258,17 @@ mod tests {
         assert_eq!(facets.len(), 2);
         assert!(facets[0].to_lowercase().contains("dune"));
         assert!(facets[1].to_lowercase().contains("road bike"));
+    }
+
+    #[test]
+    fn decomposes_comma_choice_single_token_options_with_shared_context() {
+        let facets =
+            extract_query_facets("Which seeds were started first, the tomatoes or the marigolds?");
+        assert_eq!(facets.len(), 2);
+        assert!(facets[0].to_lowercase().contains("seeds"));
+        assert!(facets[0].to_lowercase().contains("tomatoes"));
+        assert!(facets[1].to_lowercase().contains("seeds"));
+        assert!(facets[1].to_lowercase().contains("marigolds"));
     }
 
     #[test]

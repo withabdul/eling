@@ -270,7 +270,8 @@ impl<'a> HybridRetriever<'a> {
         let idf_map = compute_pool_idf(&q_tokens, &doc_token_sets);
 
         let query_lower = query.text.trim().to_lowercase();
-        let temporal_intent = parse_temporal_intent(&query.text, query.as_of.as_deref());
+        let temporal_ref = query.reference_time.as_deref().or(query.as_of.as_deref());
+        let temporal_intent = parse_temporal_intent(&query.text, temporal_ref);
 
         let mut max_pre_temporal = 0.0_f64;
         for (loaded, doc_tokens) in loaded_active.iter_mut().zip(doc_token_sets.iter()) {
@@ -324,10 +325,10 @@ impl<'a> HybridRetriever<'a> {
                 let t_score = temporal_alignment_score(
                     &temporal_intent,
                     &loaded.candidate.occurred_at,
-                    query.as_of.as_deref(),
+                    temporal_ref,
                     &loaded.candidate.content,
                 );
-                loaded.candidate.score += 0.16 * rel_gate * t_score;
+                loaded.candidate.score += 0.10 * rel_gate * t_score;
             }
         }
 
