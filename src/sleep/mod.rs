@@ -1,0 +1,277 @@
+pub mod heuristic;
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::core::domain::{
+    now_iso8601, ItemType, MemoryEvent, NewMemoryItem, RelationKind, ScopeUri, VerificationStatus,
+};
+use crate::core::error::Result;
+use crate::core::fast_path::sync_standing_rules_file;
+use crate::core::similarity::find_supersede_candidate;
+use crate::http::embedder::Embedder;
+use crate::http::llm::LlmConsolidationClient;
+use crate::store::MemoryStore;
+
+pub use heuristic::{anchor_relative_dates, passes_admission_gate, HeuristicConsolidator};
+
+const SLEEP_LEASE_KEY: &str = "sleep_consolidator";
+
+#[derive(Debug, Clone)]
+pub struct ConsolidatorConfig {
+    pub batch_limit: usize,
+    pub embed_batch_limit: usize,
+    pub lease_ttl_secs: i64,
+    pub rules_md_path: Option<PathBuf>,
+    pub default_scope: ScopeUri,
+}
+
+impl ConsolidatorConfig {
+    pub fn new(default_scope: ScopeUri, rules_md_path: Option<PathBuf>) -> Self {
+        Self {
+            batch_limit: 100,
+            embed_batch_limit: 128,
+            lease_ttl_secs: 180,
+            rules_md_path,
+            default_scope,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SleepReport {
+    pub acquired_lease: bool,
+    pub events_processed: usize,
+    pub items_created: usize,
+    pub items_superseded: usize,
+    pub descendants_repaired: usize,
+    pub vectors_backfilled: usize,
+    pub rules_synced: bool,
+}
+
+pub struct SleepConsolidator<'a> {
+    store: &'a MemoryStore,
+    llm: &'a dyn LlmConsolidationClient,
+    embedder: &'a dyn Embedder,
+    config: ConsolidatorConfig,
+}
+
+impl<'a> SleepConsolidator<'a> {
+    pub fn new(
+        store: &'a MemoryStore,
+        llm: &'a dyn LlmConsolidationClient,
+        embedder: &'a dyn Embedder,
+        config: ConsolidatorConfig,
+    ) -> Self {
+        Self {
+            store,
+            llm,
+            embedder,
+            config,
+        }
+    }
+
+    pub fn run_once<F>(&self, owner_pid: u32, is_pid_alive: F) -> Result<SleepReport>
+    where
+        F: Fn(u32) -> bool,
+    {
+        let acquired = self.store.try_acquire_lease(
+            SLEEP_LEASE_KEY,
+            owner_pid,
+            self.config.lease_ttl_secs,
+            is_pid_alive,
+        )?;
+        if !acquired {
+            return Ok(SleepReport {
+                acquired_lease: false,
+                ..SleepReport::default()
+            });
+        }
+
+        let outcome = self.execute_cycle();
+        if let Err(err) = self.store.release_lease(SLEEP_LEASE_KEY, owner_pid) {
+            eprintln!("eling warning: failed to release sleep lease: {err}");
+        }
+        outcome
+    }
+
+    fn execute_cycle(&self) -> Result<SleepReport> {
+        let mut report = SleepReport {
+            acquired_lease: true,
+            ..SleepReport::default()
+        };
+
+        let events = self
+            .store
+            .list_unconsolidated_events(self.config.batch_limit)?;
+        if !events.is_empty() {
+            let event_map: HashMap<String, &MemoryEvent> =
+                events.iter().map(|e| (e.id.clone(), e)).collect();
+            let admitted: Vec<MemoryEvent> = events
+                .iter()
+                .filter(|e| passes_admission_gate(&e.content_raw))
+                .cloned()
+                .collect();
+
+            let extracted = if admitted.is_empty() {
+                Vec::new()
+            } else {
+                self.llm.extract_items(&admitted)?
+            };
+
+            for candidate in extracted {
+                let primary_event = candidate
+                    .source_event_ids
+                    .iter()
+                    .find_map(|id| event_map.get(id).copied())
+                    .or_else(|| admitted.first());
+                let scope_uri = primary_event
+                    .map(|e| e.scope_uri.clone())
+                    .unwrap_or_else(|| self.config.default_scope.clone());
+
+                let verification = resolve_verification(&candidate.source_event_ids, &event_map);
+                let item_type = if candidate.item_type == ItemType::ProceduralSkill
+                    && !verification.is_verified()
+                {
+                    ItemType::EpisodicNote
+                } else {
+                    candidate.item_type
+                };
+
+                if is_exact_active_duplicate(self.store, &scope_uri, item_type, &candidate.content)?
+                {
+                    continue;
+                }
+
+                let supersedes_id = match candidate.supersedes_hint {
+                    Some(ref hint) => {
+                        find_supersede_candidate(self.store, &scope_uri, item_type, hint, 80)?
+                    }
+                    None => None,
+                };
+
+                let old_sources: Vec<String> = match supersedes_id {
+                    Some(ref old_id) => self
+                        .store
+                        .get_item(old_id)?
+                        .map(|i| i.source_event_ids)
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
+
+                let inserted = self.store.insert_item(NewMemoryItem {
+                    item_type,
+                    scope_uri: scope_uri.clone(),
+                    content: candidate.content,
+                    source_event_ids: candidate.source_event_ids,
+                    valid_from: candidate
+                        .valid_from
+                        .or_else(|| primary_event.map(|e| e.occurred_at.clone())),
+                    valid_to: None,
+                    supersedes_id: supersedes_id.clone(),
+                    confidence: candidate.confidence.clamp(0.0, 1.0),
+                    verification_status: verification,
+                })?;
+                report.items_created += 1;
+
+                if supersedes_id.is_some() {
+                    report.items_superseded += 1;
+                    for old_event_id in old_sources {
+                        report.descendants_repaired +=
+                            self.store.repair_stale_descendants(&old_event_id)?;
+                    }
+                }
+
+                for (ent_name, ent_type) in candidate.entities {
+                    match self.store.upsert_entity(&ent_name, &ent_type, &scope_uri) {
+                        Ok(entity) => {
+                            if let Err(err) = self.store.add_link(
+                                &inserted.id,
+                                &entity.id,
+                                RelationKind::Mentions,
+                                &scope_uri,
+                            ) {
+                                eprintln!(
+                                    "eling warning: failed to link entity '{}': {err}",
+                                    entity.name
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("eling warning: failed to upsert entity '{ent_name}': {err}");
+                        }
+                    }
+                }
+            }
+
+            let all_ids: Vec<String> = events.iter().map(|e| e.id.clone()).collect();
+            self.store
+                .mark_events_consolidated(&all_ids, &now_iso8601())?;
+            report.events_processed = events.len();
+        }
+
+        let unembedded = self
+            .store
+            .list_unembedded_records(self.config.embed_batch_limit)?;
+        if !unembedded.is_empty() {
+            let texts: Vec<String> = unembedded.iter().map(|(_, _, _, t)| t.clone()).collect();
+            let vectors = self.embedder.embed_documents(&texts)?;
+            for ((record_id, kind, scope, _), maybe_vec) in unembedded.into_iter().zip(vectors) {
+                if let Some(vec) = maybe_vec {
+                    match self.store.upsert_vector(
+                        &record_id,
+                        kind,
+                        &scope,
+                        self.embedder.model_name(),
+                        &vec,
+                    ) {
+                        Ok(()) => report.vectors_backfilled += 1,
+                        Err(err) => {
+                            eprintln!(
+                                "eling warning: failed to store vector for {record_id}: {err}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(ref rules_path) = self.config.rules_md_path {
+            sync_standing_rules_file(self.store, None, rules_path)?;
+            report.rules_synced = true;
+        }
+
+        Ok(report)
+    }
+}
+
+fn resolve_verification(
+    source_ids: &[String],
+    event_map: &HashMap<String, &MemoryEvent>,
+) -> VerificationStatus {
+    let mut best = VerificationStatus::Unverified;
+    for id in source_ids {
+        if let Some(evt) = event_map.get(id) {
+            match evt.verification_status {
+                VerificationStatus::UserConfirmed => return VerificationStatus::UserConfirmed,
+                VerificationStatus::ToolVerified => best = VerificationStatus::ToolVerified,
+                VerificationStatus::Unverified => {}
+            }
+        }
+    }
+    best
+}
+
+fn is_exact_active_duplicate(
+    store: &MemoryStore,
+    scope_uri: &ScopeUri,
+    item_type: ItemType,
+    content: &str,
+) -> Result<bool> {
+    let target = content.trim().to_lowercase();
+    let existing = store.list_active_items_by_type(scope_uri, item_type, 100)?;
+    Ok(existing
+        .iter()
+        .any(|i| i.content.trim().to_lowercase() == target))
+}

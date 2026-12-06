@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fmt::Write as _;
+use std::path::Path;
 
-use crate::error::{ElingError, Result};
+use crate::core::error::{ElingError, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -47,15 +48,22 @@ impl ScopeUri {
         Self(format!("user:me/proj:{final_slug}"))
     }
 
+    pub fn from_path_or_default(path: Option<&Path>) -> Self {
+        if let Some(name) = path.and_then(Path::file_name).and_then(|n| n.to_str()) {
+            return Self::default_personal(name);
+        }
+        Self::default_personal("default")
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     pub fn sql_like_pattern(&self) -> String {
         if let Some(prefix) = self.0.strip_suffix('*') {
-            format!("{prefix}%")
+            format!("{}%", escape_sql_like(prefix))
         } else {
-            self.0.clone()
+            format!("{}/%", escape_sql_like(&self.0))
         }
     }
 
@@ -66,6 +74,17 @@ impl ScopeUri {
             self.0 == target.0 || target.0.starts_with(&format!("{}/", self.0))
         }
     }
+}
+
+fn escape_sql_like(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 impl fmt::Display for ScopeUri {
@@ -401,8 +420,7 @@ pub fn normalize_vector(raw: &[f32], target_dims: Option<usize>) -> Vec<f32> {
 }
 
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
-    let len = a.len().min(b.len());
-    if len == 0 {
+    if a.is_empty() || a.len() != b.len() {
         return 0.0;
     }
     let mut dot = 0.0_f64;
@@ -420,5 +438,50 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
         0.0
     } else {
         dot / denom
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_uri_sql_like_pattern_matches_hierarchy_and_escapes_wildcards() {
+        let parent = ScopeUri::parse("org:acme/proj:my_core").expect("valid scope");
+        assert_eq!(parent.sql_like_pattern(), r"org:acme/proj:my\_core/%");
+
+        let wildcard = ScopeUri::parse("user:me/proj:*").expect("valid wildcard");
+        assert_eq!(wildcard.sql_like_pattern(), "user:me/proj:%");
+
+        let child = ScopeUri::parse("org:acme/proj:my_core/agent:1").expect("valid child");
+        let sibling = ScopeUri::parse("org:acme/proj:my_core2").expect("valid sibling");
+        assert!(parent.matches(&child));
+        assert!(!parent.matches(&sibling));
+    }
+
+    #[test]
+    fn scope_uri_from_path_or_default_uses_leaf_directory() {
+        let derived = ScopeUri::from_path_or_default(Some(Path::new("/work/My Project")));
+        assert_eq!(derived.as_str(), "user:me/proj:my-project");
+        assert_eq!(
+            ScopeUri::from_path_or_default(None).as_str(),
+            "user:me/proj:default"
+        );
+    }
+
+    #[test]
+    fn cosine_similarity_rejects_mismatched_dimensions() {
+        let a = [1.0_f32, 0.0, 0.0];
+        let b = [1.0_f32, 0.0];
+        assert_eq!(cosine_similarity(&a, &b), 0.0);
+        assert!((cosine_similarity(&a, &a) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn normalize_vector_truncates_and_normalizes() {
+        let out = normalize_vector(&[3.0, 4.0, 100.0], Some(2));
+        assert_eq!(out.len(), 2);
+        assert!((out[0] - 0.6).abs() < 1e-6);
+        assert!((out[1] - 0.8).abs() < 1e-6);
     }
 }

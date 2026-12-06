@@ -1,18 +1,19 @@
+mod tools;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
-use crate::domain::{RecallQuery, ScopeUri};
-use crate::embedder::Embedder;
-use crate::error::Result;
-use crate::fast_path::sync_standing_rules_file;
+use crate::core::domain::{RecallQuery, ScopeUri};
+use crate::core::error::Result;
+use crate::core::fast_path::sync_standing_rules_file;
+use crate::http::embedder::Embedder;
 use crate::retrieval::{render_context_blocks, HybridRetriever};
 use crate::store::MemoryStore;
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcRequest {
-    #[allow(dead_code)]
     jsonrpc: Option<String>,
     id: Option<Value>,
     method: String,
@@ -78,20 +79,23 @@ impl<'a> McpServer<'a> {
         let req: JsonRpcRequest = match serde_json::from_str(raw_json) {
             Ok(r) => r,
             Err(e) => {
-                return Some(
-                    serde_json::to_value(JsonRpcResponse {
-                        jsonrpc: "2.0",
-                        id: Value::Null,
-                        result: None,
-                        error: Some(JsonRpcError {
-                            code: -32700,
-                            message: format!("parse error: {e}"),
-                        }),
-                    })
-                    .unwrap_or(Value::Null),
-                );
+                return Some(error_response(
+                    Value::Null,
+                    -32700,
+                    format!("parse error: {e}"),
+                ));
             }
         };
+
+        if let Some(ref version) = req.jsonrpc {
+            if version != "2.0" {
+                return Some(error_response(
+                    req.id.unwrap_or(Value::Null),
+                    -32600,
+                    format!("unsupported jsonrpc version: {version}"),
+                ));
+            }
+        }
 
         let id = req.id?;
 
@@ -120,7 +124,7 @@ impl<'a> McpServer<'a> {
             "tools/list" => JsonRpcResponse {
                 jsonrpc: "2.0",
                 id,
-                result: Some(tool_definitions()),
+                result: Some(tools::tool_definitions()),
                 error: None,
             },
             "tools/call" => self.handle_tool_call(id, &req.params),
@@ -140,7 +144,10 @@ impl<'a> McpServer<'a> {
 
     fn handle_tool_call(&self, id: Value, params: &Value) -> JsonRpcResponse {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-        let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let args = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
 
         let outcome = match name {
             "memory_search" => self.tool_memory_search(&args),
@@ -173,9 +180,7 @@ impl<'a> McpServer<'a> {
 
     fn parse_scope(&self, args: &Value) -> std::result::Result<ScopeUri, String> {
         match args.get("scope_uri").and_then(Value::as_str) {
-            Some(raw) if !raw.trim().is_empty() => {
-                ScopeUri::parse(raw).map_err(|e| e.to_string())
-            }
+            Some(raw) if !raw.trim().is_empty() => ScopeUri::parse(raw).map_err(|e| e.to_string()),
             _ => Ok(self.default_scope.clone()),
         }
     }
@@ -252,7 +257,9 @@ impl<'a> McpServer<'a> {
             .forget_matching(query_text, &scope)
             .map_err(|e| e.to_string())?;
         if let Some(rules_path) = self.rules_md_path {
-            let _ = sync_standing_rules_file(self.store, &scope, rules_path);
+            if let Err(err) = sync_standing_rules_file(self.store, None, rules_path) {
+                eprintln!("eling warning: failed to sync standing rules after forget: {err}");
+            }
         }
         Ok(format!(
             "Scrubbed memories matching '{}': deleted_events={}, deleted_items={}, repaired_items={}, deleted_vectors={}, deleted_links={}",
@@ -266,48 +273,12 @@ impl<'a> McpServer<'a> {
     }
 }
 
-fn tool_definitions() -> Value {
-    json!({
-        "tools": [
-            {
-                "name": "memory_search",
-                "description": "Search Eling local hybrid memory (FTS5 BM25 + EmbeddingGemma vectors + standing rules + temporal filtering). Use for deep or explicit lookups beyond automatic hook recall.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string", "description": "Search query text" },
-                        "scope_uri": { "type": "string", "description": "Optional Scope URI filter (e.g. user:me/proj:*)" },
-                        "as_of": { "type": "string", "description": "Optional ISO-8601 timestamp for point-in-time recall" },
-                        "limit": { "type": "integer", "description": "Maximum number of results (1-50)" }
-                    },
-                    "required": ["query"]
-                }
-            },
-            {
-                "name": "memory_timeline",
-                "description": "Inspect chronological verbatim events from Eling's immutable L0 ledger within an optional ISO-8601 time range.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "scope_uri": { "type": "string", "description": "Optional Scope URI filter" },
-                        "since": { "type": "string", "description": "Optional ISO-8601 lower bound" },
-                        "until": { "type": "string", "description": "Optional ISO-8601 upper bound" },
-                        "limit": { "type": "integer", "description": "Maximum number of events (1-100)" }
-                    }
-                }
-            },
-            {
-                "name": "memory_forget",
-                "description": "Permanently scrub matching raw events, derived memory items, FTS5 entries, vectors, and graph links.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string", "description": "Keyword or phrase to forget" },
-                        "scope_uri": { "type": "string", "description": "Optional Scope URI filter" }
-                    },
-                    "required": ["query"]
-                }
-            }
-        ]
+fn error_response(id: Value, code: i64, message: String) -> Value {
+    serde_json::to_value(JsonRpcResponse {
+        jsonrpc: "2.0",
+        id,
+        result: None,
+        error: Some(JsonRpcError { code, message }),
     })
+    .unwrap_or(Value::Null)
 }

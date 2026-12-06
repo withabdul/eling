@@ -1,0 +1,188 @@
+use rusqlite::{params, OptionalExtension};
+use uuid::Uuid;
+
+use crate::core::domain::{
+    estimate_tokens, now_iso8601, sha256_hex, CandidateKind, MemoryEvent, NewEvent, ScopeUri,
+};
+use crate::core::error::{ElingError, Result};
+use crate::store::{row_to_event, scope_params, MemoryStore};
+
+impl MemoryStore {
+    pub fn append_event(&self, input: NewEvent) -> Result<MemoryEvent> {
+        let content_trimmed = input.content_raw.trim();
+        if content_trimmed.is_empty() {
+            return Err(ElingError::InvalidInput(
+                "event content cannot be empty".to_string(),
+            ));
+        }
+
+        if let Some(ref key) = input.idempotency_key {
+            if let Some(existing) = self.find_event_by_idempotency_key(key)? {
+                return Ok(existing);
+            }
+        }
+
+        let id = format!("evt_{}", Uuid::new_v4().simple());
+        let ingested_at = now_iso8601();
+        let occurred_at = input.occurred_at.unwrap_or_else(|| ingested_at.clone());
+        let sha256 = sha256_hex(&input.content_raw);
+        let token_estimate = estimate_tokens(&input.content_raw);
+
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO memory_events (
+                id, session_id, scope_uri, author_id, content_raw,
+                occurred_at, ingested_at, sha256, verification_status,
+                consolidated_at, token_estimate, idempotency_key
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11)",
+            params![
+                id,
+                input.session_id,
+                input.scope_uri.as_str(),
+                input.author_id,
+                input.content_raw,
+                occurred_at,
+                ingested_at,
+                sha256,
+                input.verification_status.as_str(),
+                token_estimate,
+                input.idempotency_key,
+            ],
+        )?;
+        let seq_no = tx.last_insert_rowid();
+
+        tx.execute(
+            "INSERT INTO fts_memories (record_id, record_kind, scope_uri, content)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                id,
+                CandidateKind::RawEvent.as_str(),
+                input.scope_uri.as_str(),
+                input.content_raw,
+            ],
+        )?;
+        tx.commit()?;
+
+        Ok(MemoryEvent {
+            id,
+            seq_no,
+            session_id: input.session_id,
+            scope_uri: input.scope_uri,
+            author_id: input.author_id,
+            content_raw: input.content_raw,
+            occurred_at,
+            ingested_at,
+            sha256,
+            verification_status: input.verification_status,
+            consolidated_at: None,
+            token_estimate,
+        })
+    }
+
+    fn find_event_by_idempotency_key(&self, key: &str) -> Result<Option<MemoryEvent>> {
+        self.conn
+            .query_row(
+                "SELECT seq_no, id, session_id, scope_uri, author_id, content_raw,
+                        occurred_at, ingested_at, sha256, verification_status,
+                        consolidated_at, token_estimate
+                 FROM memory_events WHERE idempotency_key = ?1",
+                params![key],
+                row_to_event,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn get_event(&self, id: &str) -> Result<Option<MemoryEvent>> {
+        self.conn
+            .query_row(
+                "SELECT seq_no, id, session_id, scope_uri, author_id, content_raw,
+                        occurred_at, ingested_at, sha256, verification_status,
+                        consolidated_at, token_estimate
+                 FROM memory_events WHERE id = ?1",
+                params![id],
+                row_to_event,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_unconsolidated_events(&self, limit: usize) -> Result<Vec<MemoryEvent>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq_no, id, session_id, scope_uri, author_id, content_raw,
+                    occurred_at, ingested_at, sha256, verification_status,
+                    consolidated_at, token_estimate
+             FROM memory_events
+             WHERE consolidated_at IS NULL
+             ORDER BY seq_no ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], row_to_event)?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        Ok(events)
+    }
+
+    pub fn unconsolidated_token_count(&self) -> Result<i64> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(token_estimate), 0)
+             FROM memory_events
+             WHERE consolidated_at IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    pub fn mark_events_consolidated(
+        &self,
+        event_ids: &[String],
+        consolidated_at: &str,
+    ) -> Result<()> {
+        if event_ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt =
+                tx.prepare("UPDATE memory_events SET consolidated_at = ?1 WHERE id = ?2")?;
+            for id in event_ids {
+                stmt.execute(params![consolidated_at, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn timeline(
+        &self,
+        scope_uri: &ScopeUri,
+        since: Option<&str>,
+        until: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MemoryEvent>> {
+        let (exact, pattern) = scope_params(scope_uri);
+        let mut stmt = self.conn.prepare(
+            "SELECT seq_no, id, session_id, scope_uri, author_id, content_raw,
+                    occurred_at, ingested_at, sha256, verification_status,
+                    consolidated_at, token_estimate
+             FROM memory_events
+             WHERE (scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\')
+               AND (?3 IS NULL OR occurred_at >= ?3)
+               AND (?4 IS NULL OR occurred_at <= ?4)
+             ORDER BY occurred_at ASC, seq_no ASC
+             LIMIT ?5",
+        )?;
+        let rows = stmt.query_map(
+            params![exact, pattern, since, until, limit as i64],
+            row_to_event,
+        )?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        Ok(events)
+    }
+}

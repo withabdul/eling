@@ -1,16 +1,19 @@
+pub mod process;
+pub mod transcript;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
-use crate::domain::{sha256_hex, NewEvent, RecallQuery, ScopeUri, VerificationStatus};
-use crate::embedder::Embedder;
-use crate::error::Result;
-use crate::fast_path::{execute_fast_path, FastPathOutcome};
+use crate::core::domain::{sha256_hex, NewEvent, RecallQuery, ScopeUri, VerificationStatus};
+use crate::core::error::Result;
+use crate::core::fast_path::{execute_fast_path, FastPathOutcome};
+use crate::http::embedder::Embedder;
 use crate::retrieval::{render_context_blocks, HybridRetriever};
 use crate::store::MemoryStore;
+
+pub use process::{spawn_detached_sleep, system_pid_alive};
+pub use transcript::{ingest_transcript_delta, sanitize_transcript_content};
 
 const DEFAULT_WATERMARK_TOKENS: i64 = 15_000;
 
@@ -116,7 +119,10 @@ impl HookContext {
     }
 }
 
-pub fn resolve_scope_from_common(common: &CommonHookInput, fallback: Option<&ScopeUri>) -> ScopeUri {
+pub fn resolve_scope_from_common(
+    common: &CommonHookInput,
+    fallback: Option<&ScopeUri>,
+) -> ScopeUri {
     if let Some(scope) = fallback {
         return scope.clone();
     }
@@ -125,12 +131,7 @@ pub fn resolve_scope_from_common(common: &CommonHookInput, fallback: Option<&Sco
         .as_ref()
         .and_then(|paths| paths.first())
         .or(common.cwd.as_ref());
-    if let Some(p) = path_str {
-        if let Some(name) = Path::new(p).file_name().and_then(|n| n.to_str()) {
-            return ScopeUri::default_personal(name);
-        }
-    }
-    ScopeUri::default_personal("default")
+    ScopeUri::from_path_or_default(path_str.map(Path::new))
 }
 
 pub fn handle_session_start(
@@ -139,7 +140,9 @@ pub fn handle_session_start(
     ctx: &HookContext,
 ) -> Result<Value> {
     if ctx.spawn_sleep && store.unconsolidated_token_count()? > 0 {
-        let _ = spawn_detached_sleep(&ctx.db_path, ctx.rules_md_path.as_deref());
+        if let Err(err) = spawn_detached_sleep(&ctx.db_path, ctx.rules_md_path.as_deref()) {
+            eprintln!("eling warning: failed to spawn detached sleep worker: {err}");
+        }
     }
     Ok(serde_json::json!({}))
 }
@@ -151,11 +154,7 @@ pub fn handle_pre_invocation(
     ctx: &HookContext,
     scope_override: Option<&ScopeUri>,
 ) -> Result<PreInvocationOutput> {
-    let raw_input = input
-        .common
-        .last_user_input
-        .as_deref()
-        .unwrap_or("");
+    let raw_input = input.common.last_user_input.as_deref().unwrap_or("");
     let cleaned_input = sanitize_transcript_content(raw_input);
     let user_input = cleaned_input.as_str();
     if user_input.is_empty() {
@@ -237,7 +236,10 @@ pub fn handle_stop(
     ctx: &HookContext,
     scope_override: Option<&ScopeUri>,
 ) -> Result<StopHookOutput> {
-    let reason = input.termination_reason.as_deref().unwrap_or("NO_TOOL_CALL");
+    let reason = input
+        .termination_reason
+        .as_deref()
+        .unwrap_or("NO_TOOL_CALL");
     if reason != "NO_TOOL_CALL" {
         return Ok(StopHookOutput {
             decision: "stop".to_string(),
@@ -264,7 +266,7 @@ pub fn handle_stop(
             let trimmed = sanitize_transcript_content(last_input);
             if !trimmed.is_empty() {
                 let idemp = format!("{session_id}:stop:{}", sha256_hex(&trimmed));
-                let _ = store.append_event(NewEvent {
+                if let Err(err) = store.append_event(NewEvent {
                     session_id: session_id.to_string(),
                     scope_uri: scope,
                     author_id: "user".to_string(),
@@ -272,13 +274,17 @@ pub fn handle_stop(
                     occurred_at: None,
                     verification_status: VerificationStatus::Unverified,
                     idempotency_key: Some(idemp),
-                });
+                }) {
+                    eprintln!("eling warning: failed to append stop fallback event: {err}");
+                }
             }
         }
     }
 
     if ctx.spawn_sleep && store.unconsolidated_token_count()? >= ctx.sleep_watermark_tokens {
-        let _ = spawn_detached_sleep(&ctx.db_path, ctx.rules_md_path.as_deref());
+        if let Err(err) = spawn_detached_sleep(&ctx.db_path, ctx.rules_md_path.as_deref()) {
+            eprintln!("eling warning: failed to spawn detached sleep worker: {err}");
+        }
     }
 
     Ok(StopHookOutput {
@@ -320,7 +326,7 @@ pub fn handle_post_tool_use(
         .unwrap_or_else(|| format!("step-{}", input.step_idx.unwrap_or(0)));
     let idemp = format!("{session_id}:tool:{call_id}");
 
-    let _ = store.append_event(NewEvent {
+    if let Err(err) = store.append_event(NewEvent {
         session_id: session_id.to_string(),
         scope_uri: scope,
         author_id: "tool".to_string(),
@@ -328,149 +334,11 @@ pub fn handle_post_tool_use(
         occurred_at: None,
         verification_status: VerificationStatus::ToolVerified,
         idempotency_key: Some(idemp),
-    });
+    }) {
+        eprintln!("eling warning: failed to append tool receipt event: {err}");
+    }
 
     Ok(serde_json::json!({}))
-}
-
-pub fn ingest_transcript_delta(
-    store: &MemoryStore,
-    transcript_path: &str,
-    session_id: &str,
-    scope_uri: &ScopeUri,
-) -> Result<usize> {
-    let mut file = File::open(transcript_path)?;
-    let file_len = file.metadata()?.len();
-    let mut cursor = store.get_transcript_cursor(transcript_path)?;
-    if cursor > file_len {
-        cursor = 0;
-    }
-    if cursor == file_len {
-        return Ok(0);
-    }
-
-    file.seek(SeekFrom::Start(cursor))?;
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
-
-    let last_newline = match buf.iter().rposition(|&b| b == b'\n') {
-        Some(pos) => pos + 1,
-        None => buf.len(),
-    };
-    let slice = &buf[..last_newline];
-    let text = String::from_utf8_lossy(slice);
-
-    let mut ingested = 0;
-    let mut line_offset = cursor;
-    for raw_line in text.split_inclusive('\n') {
-        let current_offset = line_offset;
-        line_offset += raw_line.len() as u64;
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some((author, content, occurred_at)) = extract_transcript_entry(trimmed) {
-            let idemp = format!("{session_id}:offset:{current_offset}");
-            let res = store.append_event(NewEvent {
-                session_id: session_id.to_string(),
-                scope_uri: scope_uri.clone(),
-                author_id: author,
-                content_raw: content,
-                occurred_at,
-                verification_status: VerificationStatus::Unverified,
-                idempotency_key: Some(idemp),
-            });
-            if res.is_ok() {
-                ingested += 1;
-            }
-        }
-    }
-
-    store.set_transcript_cursor(transcript_path, cursor + (last_newline as u64))?;
-    Ok(ingested)
-}
-
-fn extract_transcript_entry(line: &str) -> Option<(String, String, Option<String>)> {
-    let parsed: Value = serde_json::from_str(line).ok()?;
-    let occurred_at = parsed
-        .get("timestamp")
-        .or_else(|| parsed.get("occurredAt"))
-        .or_else(|| parsed.get("created_at"))
-        .and_then(Value::as_str)
-        .map(ToString::to_string);
-
-    let role = parsed
-        .get("role")
-        .or_else(|| parsed.get("author"))
-        .or_else(|| parsed.get("type"))
-        .and_then(Value::as_str)
-        .unwrap_or("unknown")
-        .to_lowercase();
-
-    let author = if role.contains("user") {
-        "user".to_string()
-    } else if role.contains("assistant") || role.contains("model") || role.contains("agent") {
-        "assistant".to_string()
-    } else {
-        return None;
-    };
-
-    let content = parsed
-        .get("content")
-        .or_else(|| parsed.get("text"))
-        .or_else(|| parsed.get("message"))
-        .and_then(|v| match v {
-            Value::String(s) => Some(s.trim().to_string()),
-            Value::Array(parts) => {
-                let joined: Vec<&str> = parts
-                    .iter()
-                    .filter_map(|p| p.get("text").and_then(Value::as_str))
-                    .collect();
-                if joined.is_empty() {
-                    None
-                } else {
-                    Some(joined.join("\n").trim().to_string())
-                }
-            }
-            _ => None,
-        })?;
-
-    let cleaned = sanitize_transcript_content(&content);
-    if cleaned.is_empty() {
-        return None;
-    }
-
-    Some((author, cleaned, occurred_at))
-}
-
-pub fn sanitize_transcript_content(raw: &str) -> String {
-    let mut text = strip_xml_block(raw, "ADDITIONAL_METADATA");
-    text = strip_xml_block(&text, "SYSTEM_MESSAGE");
-    text = strip_xml_block(&text, "USER_SETTINGS_CHANGE");
-    text = text
-        .replace("<USER_REQUEST>", "")
-        .replace("</USER_REQUEST>", "");
-    let trimmed = text.trim();
-    if trimmed.starts_with("[RETRIEVED EVIDENCE") || trimmed.starts_with("[ELING FAST-PATH]") {
-        return String::new();
-    }
-    trimmed.to_string()
-}
-
-fn strip_xml_block(input: &str, tag: &str) -> String {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let mut out = input.to_string();
-    while let Some(start) = out.find(&open) {
-        if let Some(rel_end) = out[start..].find(&close) {
-            let end = start + rel_end + close.len();
-            out.replace_range(start..end, "");
-        } else {
-            out.truncate(start);
-            break;
-        }
-    }
-    out
 }
 
 fn format_tool_receipt(tool_name: &str, args: Option<&Value>) -> Option<String> {
@@ -494,36 +362,27 @@ fn format_tool_receipt(tool_name: &str, args: Option<&Value>) -> Option<String> 
     Some(format!("Verified command succeeded: {cmd}"))
 }
 
-pub fn spawn_detached_sleep(db_path: &Path, rules_md_path: Option<&Path>) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let mut cmd = Command::new(exe);
-    cmd.arg("--db").arg(db_path);
-    if let Some(rules_path) = rules_md_path {
-        cmd.arg("--rules-md").arg(rules_path);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_start_returns_empty_object_without_spawning_when_disabled() -> Result<()> {
+        let store = MemoryStore::open_in_memory()?;
+        store.append_event(NewEvent {
+            session_id: "s1".to_string(),
+            scope_uri: ScopeUri::default_personal("eling"),
+            author_id: "user".to_string(),
+            content_raw: "Pending unconsolidated memory event".to_string(),
+            occurred_at: None,
+            verification_status: VerificationStatus::Unverified,
+            idempotency_key: None,
+        })?;
+
+        let mut ctx = HookContext::new(PathBuf::from("unused.db"), None);
+        ctx.spawn_sleep = false;
+        let out = handle_session_start(&store, &CommonHookInput::default(), &ctx)?;
+        assert_eq!(out, serde_json::json!({}));
+        Ok(())
     }
-    cmd.arg("sleep")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
-
-    let _child = cmd.spawn()?;
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-pub fn system_pid_alive(pid: u32) -> bool {
-    pid != 0 && Path::new(&format!("/proc/{pid}")).exists()
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn system_pid_alive(pid: u32) -> bool {
-    pid != 0
 }

@@ -1,0 +1,47 @@
+use serde_json::{json, Value};
+
+pub(crate) fn tool_definitions() -> Value {
+    json!({
+        "tools": [
+            {
+                "name": "memory_search",
+                "description": "Search Eling local hybrid memory (FTS5 BM25 + EmbeddingGemma vectors + standing rules + temporal filtering). Use for deep or explicit lookups beyond automatic hook recall.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search query text" },
+                        "scope_uri": { "type": "string", "description": "Optional Scope URI filter (e.g. user:me/proj:*)" },
+                        "as_of": { "type": "string", "description": "Optional ISO-8601 timestamp for point-in-time recall" },
+                        "limit": { "type": "integer", "description": "Maximum number of results (1-50)" }
+                    },
+                    "required": ["query"]
+                }
+            },
+            {
+                "name": "memory_timeline",
+                "description": "Inspect chronological verbatim events from Eling's immutable L0 ledger within an optional ISO-8601 time range.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scope_uri": { "type": "string", "description": "Optional Scope URI filter" },
+                        "since": { "type": "string", "description": "Optional ISO-8601 lower bound" },
+                        "until": { "type": "string", "description": "Optional ISO-8601 upper bound" },
+                        "limit": { "type": "integer", "description": "Maximum number of events (1-100)" }
+                    }
+                }
+            },
+            {
+                "name": "memory_forget",
+                "description": "Permanently scrub matching raw events, derived memory items, FTS5 entries, vectors, and graph links.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Keyword or phrase to forget" },
+                        "scope_uri": { "type": "string", "description": "Optional Scope URI filter" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        ]
+    })
+}

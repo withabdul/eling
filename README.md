@@ -21,15 +21,28 @@ Local-first, low-infra high-recall AI memory engine and native Antigravity plugi
 | `ELING_EMBED_PROVIDER` | `none` | `ollama`, `openai`, `onnx` (with `local-onnx` feature), or `none` |
 | `ELING_EMBED_MODEL` | `embeddinggemma-2` | Embedding model name |
 | `ELING_EMBED_URL` | `http://127.0.0.1:11434` | Ollama or OpenAI-compatible base URL |
+| `ELING_EMBED_API_KEY` | unset | Optional Bearer token for OpenAI-compatible embedding endpoints |
 | `ELING_EMBED_DIMS` | unset (full) | Optional Matryoshka truncation (e.g. `256`, `512`, `768`) |
 | `ELING_EMBED_TIMEOUT_MS` | `150` (hook) | Fail-open timeout budget for embeddings |
 | `ELING_LLM_PROVIDER` | `heuristic` | `gemini`, `openai`, or `heuristic` (zero-API fallback) |
 | `ELING_LLM_MODEL` | `gemini-2.5-flash-lite` / `gpt-4o-mini` | Sleep consolidator model |
+| `ELING_LLM_URL` | Provider API base URL | Optional OpenAI-compatible or Gemini API base URL override |
 | `ELING_LLM_API_KEY` | unset (falls back to `GEMINI_API_KEY` / `OPENAI_API_KEY`) | API key for sleep consolidator |
+| `ELING_LLM_TIMEOUT_MS` | `20000` | Request timeout budget (ms) for sleep consolidation LLM calls |
 | `ELING_SLEEP_WATERMARK_TOKENS` | `15000` | Unconsolidated token threshold to trigger detached sleep |
+
+## Module Layout
+
+- `src/core/`: domain types, error definitions, bilingual Jaccard supersede matching, and fast-path directives
+- `src/store/`: SQLite persistence (`schema`, `events`, `items`, `search`, `forget`, `state`)
+- `src/retrieval/`: hybrid FTS5 + dense vector RRF retriever and prompt/markdown renderers
+- `src/http/`: shared HTTP agent helpers, embedding clients (`ollama`, `openai`, optional `local-onnx`), and LLM consolidation clients
+- `src/sleep/`: lease-guarded sleep consolidator orchestrator and heuristic extractor
+- `src/hooks/`: Antigravity lifecycle hooks, transcript delta ingestion, and cross-platform PID liveness
+- `src/mcp/`: stdio JSON-RPC 2.0 MCP server and tool schemas
 
 ## CI/CD & Antigravity Plugin Installation
 
-1. Push this repository to GitHub — `.github/workflows/ci.yml` runs Clippy (`-D warnings`), unit/integration tests, and the mini evaluation harness across Linux, Windows, and macOS.
-2. Tag a release (e.g. `git tag v0.1.0 && git push --tags`) or trigger `Release` manually in GitHub Actions to build platform binaries and packaged plugin archives (`eling-<target>.zip` / `.tar.gz`).
+1. Push this repository to GitHub — `.github/workflows/ci.yml` runs `cargo fmt --check`, Clippy (`-D warnings`), unit/integration tests, and the mini evaluation harness across Linux, Windows, and macOS.
+2. Tag a release (e.g. `git tag v0.1.1 && git push --tags`) or trigger `Release` manually in GitHub Actions to build platform binaries and packaged plugin archives (`eling-<target>.zip` / `.tar.gz`).
 3. Extract the packaged `eling/` directory directly into `~/.gemini/config/plugins/eling/`.

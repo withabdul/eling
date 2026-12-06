@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 use ureq::Agent;
 
-use crate::domain::normalize_vector;
-use crate::error::{ElingError, Result};
+use crate::core::domain::normalize_vector;
+use crate::core::error::{ElingError, Result};
+use crate::http::{build_agent, normalize_base_url};
 
 pub trait Embedder: Send + Sync {
     fn model_name(&self) -> &str;
@@ -17,6 +17,56 @@ pub fn format_embedding_gemma_query(text: &str) -> String {
 
 pub fn format_embedding_gemma_document(text: &str) -> String {
     format!("title: none | text: {}", text.trim())
+}
+
+fn prepare_query_input(model: &str, text: &str) -> String {
+    if model.to_lowercase().contains("gemma") {
+        format_embedding_gemma_query(text)
+    } else {
+        text.trim().to_string()
+    }
+}
+
+fn prepare_document_inputs(model: &str, texts: &[String]) -> Vec<String> {
+    if model.to_lowercase().contains("gemma") {
+        texts
+            .iter()
+            .map(|t| format_embedding_gemma_document(t))
+            .collect()
+    } else {
+        texts.to_vec()
+    }
+}
+
+fn finalize_embeddings(
+    raw_vectors: Vec<Vec<f32>>,
+    expected_len: usize,
+    target_dims: Option<usize>,
+) -> Vec<Option<Vec<f32>>> {
+    let mut out = Vec::with_capacity(expected_len);
+    for vec in raw_vectors.into_iter().take(expected_len) {
+        out.push(Some(normalize_vector(&vec, target_dims)));
+    }
+    while out.len() < expected_len {
+        out.push(None);
+    }
+    out
+}
+
+fn handle_embed_http_error(
+    provider: &str,
+    err: ureq::Error,
+    fail_open: bool,
+    count: usize,
+) -> Result<Vec<Option<Vec<f32>>>> {
+    if fail_open {
+        eprintln!(
+            "eling warning: {provider} embedding request failed ({err}), continuing fail-open"
+        );
+        Ok(vec![None; count])
+    } else {
+        Err(ElingError::Http(err.to_string()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -35,10 +85,10 @@ impl EmbedderConfig {
         let provider = std::env::var("ELING_EMBED_PROVIDER")
             .unwrap_or_else(|_| "none".to_string())
             .to_lowercase();
-        let model = std::env::var("ELING_EMBED_MODEL")
-            .unwrap_or_else(|_| "embeddinggemma-2".to_string());
+        let model =
+            std::env::var("ELING_EMBED_MODEL").unwrap_or_else(|_| "embeddinggemma-2".to_string());
         let default_url = match provider.as_str() {
-            "openai" => "https://api.openai.com/v1".to_string(),
+            "openai" | "openai-compatible" => "https://api.openai.com/v1".to_string(),
             _ => "http://127.0.0.1:11434".to_string(),
         };
         let base_url = std::env::var("ELING_EMBED_URL").unwrap_or(default_url);
@@ -81,7 +131,12 @@ impl EmbedderConfig {
             #[cfg(feature = "local-onnx")]
             "onnx" | "local-onnx" => match OnnxEmbedder::new(self.target_dims) {
                 Ok(embedder) => Box::new(embedder),
-                Err(_) => Box::new(NoopEmbedder),
+                Err(err) => {
+                    eprintln!(
+                        "eling warning: failed to initialize local-onnx embedder ({err}), falling back to noop"
+                    );
+                    Box::new(NoopEmbedder)
+                }
             },
             _ => Box::new(NoopEmbedder),
         }
@@ -131,15 +186,11 @@ impl OllamaEmbedder {
         timeout_ms: u64,
         fail_open: bool,
     ) -> Self {
-        let config = Agent::config_builder()
-            .timeout_global(Some(Duration::from_millis(timeout_ms.max(20))))
-            .build();
-        let agent = Agent::new_with_config(config);
         Self {
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url: normalize_base_url(&base_url),
             model,
             target_dims,
-            agent,
+            agent: build_agent(timeout_ms, 20),
             fail_open,
         }
     }
@@ -153,24 +204,19 @@ impl OllamaEmbedder {
             model: &self.model,
             input: inputs,
         };
-        let response = self.agent.post(&url).send_json(&payload);
-        match response {
+        match self.agent.post(&url).send_json(&payload) {
             Ok(mut resp) => {
                 let parsed: OllamaEmbedResponse = resp
                     .body_mut()
                     .read_json()
                     .map_err(|e| ElingError::Embedding(e.to_string()))?;
-                let mut out = Vec::with_capacity(inputs.len());
-                for vec in parsed.embeddings {
-                    out.push(Some(normalize_vector(&vec, self.target_dims)));
-                }
-                while out.len() < inputs.len() {
-                    out.push(None);
-                }
-                Ok(out)
+                Ok(finalize_embeddings(
+                    parsed.embeddings,
+                    inputs.len(),
+                    self.target_dims,
+                ))
             }
-            Err(_) if self.fail_open => Ok(vec![None; inputs.len()]),
-            Err(e) => Err(ElingError::Http(e.to_string())),
+            Err(err) => handle_embed_http_error("ollama", err, self.fail_open, inputs.len()),
         }
     }
 }
@@ -181,24 +227,13 @@ impl Embedder for OllamaEmbedder {
     }
 
     fn embed_query(&self, text: &str) -> Result<Option<Vec<f32>>> {
-        let formatted = if self.model.to_lowercase().contains("gemma") {
-            format_embedding_gemma_query(text)
-        } else {
-            text.trim().to_string()
-        };
+        let formatted = prepare_query_input(&self.model, text);
         let mut results = self.call_embed(&[formatted])?;
         Ok(results.pop().flatten())
     }
 
     fn embed_documents(&self, texts: &[String]) -> Result<Vec<Option<Vec<f32>>>> {
-        let formatted: Vec<String> = if self.model.to_lowercase().contains("gemma") {
-            texts
-                .iter()
-                .map(|t| format_embedding_gemma_document(t))
-                .collect()
-        } else {
-            texts.to_vec()
-        };
+        let formatted = prepare_document_inputs(&self.model, texts);
         self.call_embed(&formatted)
     }
 }
@@ -237,16 +272,12 @@ impl OpenAiEmbedder {
         timeout_ms: u64,
         fail_open: bool,
     ) -> Self {
-        let config = Agent::config_builder()
-            .timeout_global(Some(Duration::from_millis(timeout_ms.max(20))))
-            .build();
-        let agent = Agent::new_with_config(config);
         Self {
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url: normalize_base_url(&base_url),
             model,
             api_key,
             target_dims,
-            agent,
+            agent: build_agent(timeout_ms, 20),
             fail_open,
         }
     }
@@ -270,17 +301,10 @@ impl OpenAiEmbedder {
                     .body_mut()
                     .read_json()
                     .map_err(|e| ElingError::Embedding(e.to_string()))?;
-                let mut out = Vec::with_capacity(inputs.len());
-                for item in parsed.data {
-                    out.push(Some(normalize_vector(&item.embedding, self.target_dims)));
-                }
-                while out.len() < inputs.len() {
-                    out.push(None);
-                }
-                Ok(out)
+                let vectors: Vec<Vec<f32>> = parsed.data.into_iter().map(|i| i.embedding).collect();
+                Ok(finalize_embeddings(vectors, inputs.len(), self.target_dims))
             }
-            Err(_) if self.fail_open => Ok(vec![None; inputs.len()]),
-            Err(e) => Err(ElingError::Http(e.to_string())),
+            Err(err) => handle_embed_http_error("openai", err, self.fail_open, inputs.len()),
         }
     }
 }
@@ -291,24 +315,13 @@ impl Embedder for OpenAiEmbedder {
     }
 
     fn embed_query(&self, text: &str) -> Result<Option<Vec<f32>>> {
-        let formatted = if self.model.to_lowercase().contains("gemma") {
-            format_embedding_gemma_query(text)
-        } else {
-            text.trim().to_string()
-        };
+        let formatted = prepare_query_input(&self.model, text);
         let mut results = self.call_embed(&[formatted])?;
         Ok(results.pop().flatten())
     }
 
     fn embed_documents(&self, texts: &[String]) -> Result<Vec<Option<Vec<f32>>>> {
-        let formatted: Vec<String> = if self.model.to_lowercase().contains("gemma") {
-            texts
-                .iter()
-                .map(|t| format_embedding_gemma_document(t))
-                .collect()
-        } else {
-            texts.to_vec()
-        };
+        let formatted = prepare_document_inputs(&self.model, texts);
         self.call_embed(&formatted)
     }
 }
@@ -322,8 +335,9 @@ pub struct OnnxEmbedder {
 #[cfg(feature = "local-onnx")]
 impl OnnxEmbedder {
     pub fn new(target_dims: Option<usize>) -> Result<Self> {
-        let options = fastembed::TextInitOptions::new(fastembed::EmbeddingModel::EmbeddingGemma300MQ4)
-            .with_show_download_progress(false);
+        let options =
+            fastembed::TextInitOptions::new(fastembed::EmbeddingModel::EmbeddingGemma300MQ4)
+                .with_show_download_progress(false);
         let model = fastembed::TextEmbedding::try_new(options)
             .map_err(|e| ElingError::Embedding(e.to_string()))?;
         Ok(Self {
@@ -372,5 +386,98 @@ impl Embedder for OnnxEmbedder {
             .into_iter()
             .map(|v| Some(normalize_vector(&v, self.target_dims)))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::test_support::spawn_mock_http_server;
+
+    #[test]
+    fn ollama_embedder_formats_gemma_prefix_and_truncates_dims() -> Result<()> {
+        let (base_url, handle) =
+            spawn_mock_http_server("200 OK", r#"{"embeddings":[[3.0,4.0,99.0]]}"#.to_string());
+        let embedder = OllamaEmbedder::new(
+            base_url,
+            "embeddinggemma-2".to_string(),
+            Some(2),
+            2_000,
+            false,
+        );
+
+        let vector = embedder
+            .embed_query("sqlite wal")?
+            .expect("embedding returned");
+        assert_eq!(vector.len(), 2);
+        assert!((vector[0] - 0.6).abs() < 1e-5);
+        assert!((vector[1] - 0.8).abs() < 1e-5);
+
+        let raw_req = handle.join().expect("server thread joined");
+        assert!(raw_req.contains("POST /api/embed"));
+        assert!(raw_req.contains("task: search result | query: sqlite wal"));
+        Ok(())
+    }
+
+    #[test]
+    fn openai_embedder_sends_bearer_token_and_pads_missing_vectors() -> Result<()> {
+        let (base_url, handle) = spawn_mock_http_server(
+            "200 OK",
+            r#"{"data":[{"embedding":[0.0,5.0]}]}"#.to_string(),
+        );
+        let embedder = OpenAiEmbedder::new(
+            base_url,
+            "text-embedding-3-small".to_string(),
+            Some("secret-key".to_string()),
+            None,
+            2_000,
+            false,
+        );
+
+        let docs = vec!["doc one".to_string(), "doc two".to_string()];
+        let vectors = embedder.embed_documents(&docs)?;
+        assert_eq!(vectors.len(), 2);
+        assert!(vectors[0].is_some());
+        assert!(vectors[1].is_none());
+
+        let raw_req = handle.join().expect("server thread joined");
+        assert!(raw_req.contains("POST /embeddings"));
+        assert!(
+            raw_req.contains("Authorization: Bearer secret-key")
+                || raw_req.contains("authorization: Bearer secret-key")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn embedder_respects_fail_open_and_fail_closed() -> Result<()> {
+        let (base_url_open, h_open) = spawn_mock_http_server(
+            "500 Internal Server Error",
+            r#"{"error":"boom"}"#.to_string(),
+        );
+        let fail_open = OllamaEmbedder::new(
+            base_url_open,
+            "embeddinggemma-2".to_string(),
+            None,
+            1_000,
+            true,
+        );
+        assert!(fail_open.embed_query("hello")?.is_none());
+        let _ = h_open.join();
+
+        let (base_url_closed, h_closed) = spawn_mock_http_server(
+            "500 Internal Server Error",
+            r#"{"error":"boom"}"#.to_string(),
+        );
+        let fail_closed = OllamaEmbedder::new(
+            base_url_closed,
+            "embeddinggemma-2".to_string(),
+            None,
+            1_000,
+            false,
+        );
+        assert!(fail_closed.embed_query("hello").is_err());
+        let _ = h_closed.join();
+        Ok(())
     }
 }

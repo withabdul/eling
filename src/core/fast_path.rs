@@ -1,18 +1,24 @@
-use std::collections::HashSet;
 use std::path::Path;
+use uuid::Uuid;
 
-use crate::domain::{
+use crate::core::domain::{
     now_iso8601, ForgetReport, ItemType, MemoryItem, NewEvent, NewMemoryItem, ScopeUri,
     VerificationStatus,
 };
-use crate::error::Result;
-use crate::retrieval::render_standing_rules_markdown;
+use crate::core::error::Result;
+use crate::core::similarity::find_supersede_candidate;
+use crate::retrieval::render::render_standing_rules_markdown;
 use crate::store::MemoryStore;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FastPathDirective {
-    Remember { content: String, item_type: ItemType },
-    Forget { target: String },
+    Remember {
+        content: String,
+        item_type: ItemType,
+    },
+    Forget {
+        target: String,
+    },
     None,
 }
 
@@ -113,7 +119,13 @@ pub fn detect_directive(user_input: &str) -> FastPathDirective {
         if lower.starts_with(prefix) {
             let keep_full = matches!(
                 prefix,
-                "always " | "never " | "selalu " | "jangan pernah " | "i prefer " | "saya lebih suka " | "aku lebih suka "
+                "always "
+                    | "never "
+                    | "selalu "
+                    | "jangan pernah "
+                    | "i prefer "
+                    | "saya lebih suka "
+                    | "aku lebih suka "
             );
             let extracted = if keep_full {
                 trimmed
@@ -144,7 +156,7 @@ pub fn execute_fast_path(
         FastPathDirective::Forget { target } => {
             let report = store.forget_matching(&target, scope_uri)?;
             if let Some(path) = rules_md_path {
-                sync_standing_rules_file(store, scope_uri, path)?;
+                sync_standing_rules_file(store, None, path)?;
             }
             Ok(FastPathOutcome::Forgotten { target, report })
         }
@@ -160,7 +172,8 @@ pub fn execute_fast_path(
             })?;
             store.mark_events_consolidated(std::slice::from_ref(&event.id), &now_iso8601())?;
 
-            let superseded_id = find_supersede_candidate(store, scope_uri, item_type, &content)?;
+            let superseded_id =
+                find_supersede_candidate(store, scope_uri, item_type, &content, 50)?;
             let item = store.insert_item(NewMemoryItem {
                 item_type,
                 scope_uri: scope_uri.clone(),
@@ -174,7 +187,7 @@ pub fn execute_fast_path(
             })?;
 
             if let Some(path) = rules_md_path {
-                sync_standing_rules_file(store, scope_uri, path)?;
+                sync_standing_rules_file(store, None, path)?;
             }
 
             Ok(FastPathOutcome::Remembered {
@@ -187,57 +200,27 @@ pub fn execute_fast_path(
 
 pub fn sync_standing_rules_file(
     store: &MemoryStore,
-    scope_uri: &ScopeUri,
+    scope_uri: Option<&ScopeUri>,
     rules_md_path: &Path,
 ) -> Result<()> {
-    let rules = store.list_active_standing_rules(scope_uri, 150)?;
+    let rules = match scope_uri {
+        Some(scope) => store.list_active_standing_rules(scope, 150)?,
+        None => store.list_all_active_standing_rules(150)?,
+    };
     let markdown = render_standing_rules_markdown(&rules);
-    if let Some(parent) = rules_md_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    let parent = rules_md_path.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent)?;
     }
-    let tmp_path = rules_md_path.with_extension("md.tmp");
-    std::fs::write(&tmp_path, markdown)?;
-    std::fs::rename(&tmp_path, rules_md_path)?;
+    let tmp_name = format!(".eling-rules-{}.tmp", Uuid::new_v4().simple());
+    let tmp_path = parent.join(tmp_name);
+    if let Err(err) = std::fs::write(&tmp_path, markdown) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, rules_md_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
     Ok(())
-}
-
-fn find_supersede_candidate(
-    store: &MemoryStore,
-    scope_uri: &ScopeUri,
-    item_type: ItemType,
-    new_content: &str,
-) -> Result<Option<String>> {
-    let existing = store.list_active_items_by_type(scope_uri, item_type, 50)?;
-    let new_tokens = meaningful_tokens(new_content);
-    if new_tokens.len() < 2 {
-        return Ok(None);
-    }
-
-    let mut best: Option<(String, f64)> = None;
-    for item in existing {
-        let old_tokens = meaningful_tokens(&item.content);
-        if old_tokens.is_empty() {
-            continue;
-        }
-        let intersection = new_tokens.intersection(&old_tokens).count();
-        let union = new_tokens.union(&old_tokens).count();
-        let jaccard = (intersection as f64) / (union as f64);
-        if jaccard >= 0.45 && best.as_ref().is_none_or(|(_, s)| jaccard > *s) {
-            best = Some((item.id, jaccard));
-        }
-    }
-    Ok(best.map(|(id, _)| id))
-}
-
-fn meaningful_tokens(text: &str) -> HashSet<String> {
-    const STOPWORDS: &[&str] = &[
-        "always", "never", "use", "dont", "prefer", "with", "that", "this", "from", "selalu",
-        "jangan", "pernah", "pakai", "gunakan", "saya", "aku", "lebih", "suka", "untuk", "yang",
-    ];
-    text.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .map(|t| t.to_lowercase())
-        .filter(|t| t.len() >= 3 && !STOPWORDS.contains(&t.as_str()))
-        .collect()
 }

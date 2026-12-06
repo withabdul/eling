@@ -1,15 +1,17 @@
+pub mod render;
+
 use std::collections::{HashMap, HashSet};
 
-use crate::domain::{
+use crate::core::domain::{
     CandidateKind, ItemStatus, MemoryItem, RecallQuery, RecallResult, ScoredCandidate,
 };
-use crate::embedder::Embedder;
-use crate::error::Result;
+use crate::core::error::Result;
+use crate::http::embedder::Embedder;
 use crate::store::MemoryStore;
 
+pub use render::{render_context_blocks, render_standing_rules_markdown};
+
 const RRF_K: f64 = 60.0;
-const STANDING_RULES_MAX_BYTES: usize = 20_000;
-const STANDING_RULES_MAX_LINES: usize = 180;
 
 pub struct HybridRetriever<'a> {
     store: &'a MemoryStore,
@@ -86,7 +88,8 @@ impl<'a> HybridRetriever<'a> {
                     if item.verification_status.is_verified() {
                         score += 0.002;
                     }
-                    if !query_lower.is_empty() && item.content.to_lowercase().contains(&query_lower) {
+                    if !query_lower.is_empty() && item.content.to_lowercase().contains(&query_lower)
+                    {
                         score += 0.003;
                     }
                     let candidate = ScoredCandidate {
@@ -145,9 +148,7 @@ impl<'a> HybridRetriever<'a> {
             }
         }
 
-        let active_has_superseding = active_candidates
-            .iter()
-            .any(|c| c.supersedes_id.is_some());
+        let active_has_superseding = active_candidates.iter().any(|c| c.supersedes_id.is_some());
 
         active_candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
         contested_items.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -247,101 +248,4 @@ fn normalize_dedupe_key(text: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
-}
-
-pub fn render_context_blocks(result: &RecallResult, include_standing_rules: bool) -> String {
-    let mut sections: Vec<String> = Vec::new();
-
-    if include_standing_rules && !result.standing_rules.is_empty() {
-        let mut block = String::from("[STANDING RULES & ACTIVE PREFERENCES]\n");
-        for rule in &result.standing_rules {
-            block.push_str(&format!(
-                "- [{} | {}] {}\n",
-                rule.item_type.as_str(),
-                rule.valid_from,
-                rule.content.trim()
-            ));
-        }
-        sections.push(block.trim_end().to_string());
-    }
-
-    if !result.raw_evidence.is_empty() || !result.distilled_notes.is_empty() {
-        let mut block = String::from("[RETRIEVED EVIDENCE — CHRONOLOGICAL]\n");
-        for raw in &result.raw_evidence {
-            let author = raw.author_id.as_deref().unwrap_or("unknown");
-            block.push_str(&format!(
-                "- [RAW | {} | {} | {}] {}\n",
-                raw.occurred_at,
-                author,
-                raw.verification_status.as_str(),
-                raw.content.trim()
-            ));
-        }
-        for note in &result.distilled_notes {
-            let label = note
-                .item_type
-                .map(|t| t.as_str())
-                .unwrap_or("note");
-            block.push_str(&format!(
-                "- [ITEM | {} | {} | {}] {}\n",
-                label,
-                note.occurred_at,
-                note.verification_status.as_str(),
-                note.content.trim()
-            ));
-        }
-        sections.push(block.trim_end().to_string());
-    }
-
-    if !result.contested_items.is_empty() {
-        let mut block = String::from("[CONTESTED CLAIMS — VERIFY PROVENANCE]\n");
-        for item in &result.contested_items {
-            block.push_str(&format!(
-                "- [CONTESTED | {} | {}] {}\n",
-                item.occurred_at,
-                item.verification_status.as_str(),
-                item.content.trim()
-            ));
-        }
-        sections.push(block.trim_end().to_string());
-    }
-
-    if sections.is_empty() {
-        return String::new();
-    }
-
-    sections.push(
-        "[VERIFICATION & ABSTENTION GUARDRAIL]\n\
-         - Prefer the latest ISO-8601 timestamp and active non-superseded facts.\n\
-         - If claims are marked CONTESTED, surface both viewpoints with their provenance.\n\
-         - If retrieved evidence does not explicitly support a fact, state that it is not in memory."
-            .to_string(),
-    );
-
-    sections.join("\n\n")
-}
-
-pub fn render_standing_rules_markdown(rules: &[MemoryItem]) -> String {
-    let header = "# Eling Standing Rules\n\n\
-                  Auto-generated active user rules and preferences. Follow these rules unless overridden by a newer explicit directive.\n\n";
-    let mut output = String::from(header);
-
-    for (line_count, rule) in (header.lines().count()..).zip(rules.iter()) {
-        let cleaned = rule.content.replace(['\r', '\n'], " ");
-        let entry = format!(
-            "- [{} | {}] {}\n",
-            rule.item_type.as_str(),
-            rule.valid_from,
-            cleaned.trim()
-        );
-        if line_count + 1 > STANDING_RULES_MAX_LINES {
-            break;
-        }
-        if output.len() + entry.len() > STANDING_RULES_MAX_BYTES {
-            break;
-        }
-        output.push_str(&entry);
-    }
-
-    output
 }

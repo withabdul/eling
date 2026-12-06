@@ -1,49 +1,26 @@
+mod common;
+
 use tempfile::tempdir;
 
-use eling::domain::{
+use common::KeywordEmbedder;
+use eling::core::domain::{
     CandidateKind, ItemType, NewEvent, NewMemoryItem, RecallQuery, ScopeUri, VerificationStatus,
 };
-use eling::embedder::{Embedder, NoopEmbedder};
-use eling::error::Result;
-use eling::fast_path::{execute_fast_path, FastPathOutcome};
+use eling::core::error::Result;
+use eling::core::fast_path::{execute_fast_path, FastPathOutcome};
+use eling::http::embedder::{Embedder, NoopEmbedder};
 use eling::retrieval::{render_context_blocks, HybridRetriever};
 use eling::store::MemoryStore;
 
-struct EvalEmbedder;
-
-impl EvalEmbedder {
-    fn encode(text: &str) -> Vec<f32> {
-        let lower = text.to_lowercase();
-        let mut v = vec![0.01_f32; 4];
-        if lower.contains("secret") || lower.contains("omega") || lower.contains("token") {
-            v[0] = 1.0;
-        }
-        if lower.contains("database") || lower.contains("postgres") || lower.contains("cockroach") {
-            v[1] = 1.0;
-        }
-        if lower.contains("theme") || lower.contains("dark") || lower.contains("light") {
-            v[2] = 1.0;
-        }
-        if lower.contains("deploy") || lower.contains("region") || lower.contains("singapore") {
-            v[3] = 1.0;
-        }
-        v
-    }
-}
-
-impl Embedder for EvalEmbedder {
-    fn model_name(&self) -> &str {
-        "eval-embeddinggemma-2"
-    }
-
-    fn embed_query(&self, text: &str) -> Result<Option<Vec<f32>>> {
-        Ok(Some(Self::encode(text)))
-    }
-
-    fn embed_documents(&self, texts: &[String]) -> Result<Vec<Option<Vec<f32>>>> {
-        Ok(texts.iter().map(|t| Some(Self::encode(t))).collect())
-    }
-}
+const EVAL_EMBEDDER: KeywordEmbedder = KeywordEmbedder::new(
+    "eval-embeddinggemma-2",
+    [
+        &["secret", "omega", "token"],
+        &["database", "postgres", "cockroach"],
+        &["theme", "dark", "light"],
+        &["deploy", "region", "singapore"],
+    ],
+);
 
 #[test]
 fn eval_longmemeval_temporal_update_and_chronological_order() -> Result<()> {
@@ -115,7 +92,10 @@ fn eval_longmemeval_temporal_update_and_chronological_order() -> Result<()> {
 
     let retriever = HybridRetriever::new(&store, &NoopEmbedder);
 
-    let current = retriever.recall(&RecallQuery::new("primary production database", scope.clone()))?;
+    let current = retriever.recall(&RecallQuery::new(
+        "primary production database",
+        scope.clone(),
+    ))?;
     let current_rendered = render_context_blocks(&current, true);
     assert!(current_rendered.contains("CockroachDB"));
     assert!(!current
@@ -249,8 +229,8 @@ fn eval_unlearning_zero_residual_recall() -> Result<()> {
         &secret_evt.id,
         CandidateKind::RawEvent,
         &scope,
-        EvalEmbedder.model_name(),
-        &EvalEmbedder::encode(&secret_evt.content_raw),
+        EVAL_EMBEDDER.model_name(),
+        &EVAL_EMBEDDER.encode(&secret_evt.content_raw),
     )?;
 
     let derived_item = store.insert_item(NewMemoryItem {
@@ -268,8 +248,8 @@ fn eval_unlearning_zero_residual_recall() -> Result<()> {
         &derived_item.id,
         CandidateKind::CuratedItem,
         &scope,
-        EvalEmbedder.model_name(),
-        &EvalEmbedder::encode("staging secret token"),
+        EVAL_EMBEDDER.model_name(),
+        &EVAL_EMBEDDER.encode("staging secret token"),
     )?;
 
     let _ = execute_fast_path(
@@ -280,8 +260,11 @@ fn eval_unlearning_zero_residual_recall() -> Result<()> {
         Some(&rules_path),
     )?;
 
-    let retriever = HybridRetriever::new(&store, &EvalEmbedder);
-    let recalled = retriever.recall(&RecallQuery::new("OMEGA-SECRET-9942 secret token", scope.clone()))?;
+    let retriever = HybridRetriever::new(&store, &EVAL_EMBEDDER);
+    let recalled = retriever.recall(&RecallQuery::new(
+        "OMEGA-SECRET-9942 secret token",
+        scope.clone(),
+    ))?;
     assert!(recalled.raw_evidence.is_empty());
     assert!(recalled.distilled_notes.is_empty());
     assert!(store.get_item(&derived_item.id)?.is_none());

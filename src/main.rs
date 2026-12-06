@@ -1,23 +1,29 @@
 use clap::{Parser, Subcommand, ValueEnum};
+use serde::de::DeserializeOwned;
 use std::io::{self, Read};
 use std::path::PathBuf;
 
-use eling::consolidator::{ConsolidatorConfig, LlmConfig, SleepConsolidator};
-use eling::domain::{NewEvent, RecallQuery, ScopeUri, VerificationStatus};
-use eling::embedder::EmbedderConfig;
-use eling::error::Result;
-use eling::fast_path::sync_standing_rules_file;
+use eling::core::domain::{NewEvent, RecallQuery, ScopeUri, VerificationStatus};
+use eling::core::error::Result;
+use eling::core::fast_path::sync_standing_rules_file;
 use eling::hooks::{
     handle_post_tool_use, handle_pre_invocation, handle_session_start, handle_stop,
     system_pid_alive, CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput,
     StopHookInput,
 };
+use eling::http::embedder::EmbedderConfig;
+use eling::http::llm::LlmConfig;
 use eling::mcp::McpServer;
 use eling::retrieval::{render_context_blocks, HybridRetriever};
+use eling::sleep::{ConsolidatorConfig, SleepConsolidator};
 use eling::store::MemoryStore;
 
 #[derive(Debug, Parser)]
-#[command(name = "eling", version, about = "Local-first high-recall AI memory engine")]
+#[command(
+    name = "eling",
+    version,
+    about = "Local-first high-recall AI memory engine"
+)]
 struct Cli {
     #[arg(long, env = "ELING_DB_PATH")]
     db: Option<PathBuf>,
@@ -98,7 +104,11 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     let db_path = resolve_db_path(cli.db);
     let rules_md_path = resolve_rules_path(cli.rules_md);
-    let scope = resolve_cli_scope(cli.scope.as_deref())?;
+    let explicit_scope = cli.scope.as_deref().map(ScopeUri::parse).transpose()?;
+    let scope = explicit_scope.clone().unwrap_or_else(|| {
+        let cwd = std::env::current_dir().ok();
+        ScopeUri::from_path_or_default(cwd.as_deref())
+    });
     let store = MemoryStore::open(&db_path)?;
 
     match cli.command {
@@ -146,7 +156,7 @@ fn run() -> Result<()> {
         Commands::Forget { query } => {
             let report = store.forget_matching(&query, &scope)?;
             if let Some(ref rules_path) = rules_md_path {
-                sync_standing_rules_file(&store, &scope, rules_path)?;
+                sync_standing_rules_file(&store, None, rules_path)?;
             }
             println!("{}", serde_json::to_string(&report)?);
         }
@@ -163,7 +173,8 @@ fn run() -> Result<()> {
             let llm = LlmConfig::from_env().build();
             let mut config = ConsolidatorConfig::new(scope, rules_md_path);
             config.batch_limit = batch_limit;
-            let consolidator = SleepConsolidator::new(&store, llm.as_ref(), embedder.as_ref(), config);
+            let consolidator =
+                SleepConsolidator::new(&store, llm.as_ref(), embedder.as_ref(), config);
             let report = consolidator.run_once(std::process::id(), system_pid_alive)?;
             if json {
                 println!("{}", serde_json::to_string(&report)?);
@@ -171,8 +182,7 @@ fn run() -> Result<()> {
         }
         Commands::RulesSync => {
             let target = rules_md_path.unwrap_or_else(|| PathBuf::from("rules/AGENTS.md"));
-            let wildcard = ScopeUri::parse("user:me/proj:*").unwrap_or(scope);
-            sync_standing_rules_file(&store, &wildcard, &target)?;
+            sync_standing_rules_file(&store, explicit_scope.as_ref(), &target)?;
         }
         Commands::Hook { event } => {
             let mut stdin_buf = String::new();
@@ -180,45 +190,45 @@ fn run() -> Result<()> {
             let trimmed = stdin_buf.trim_start_matches('\u{feff}').trim();
             let raw = if trimmed.is_empty() { "{}" } else { trimmed };
             let ctx = HookContext::new(db_path, rules_md_path);
-            let scope_override = cli.scope.as_deref().and_then(|s| ScopeUri::parse(s).ok());
 
             match event {
                 HookEventArg::SessionStart => {
-                    let input: CommonHookInput = serde_json::from_str(raw).unwrap_or_default();
+                    let input: CommonHookInput = parse_hook_stdin(raw);
                     let out = handle_session_start(&store, &input, &ctx)?;
                     println!("{}", serde_json::to_string(&out)?);
                 }
                 HookEventArg::PreInvocation => {
-                    let input: PreInvocationInput = serde_json::from_str(raw).unwrap_or_default();
+                    let input: PreInvocationInput = parse_hook_stdin(raw);
                     let embedder = EmbedderConfig::from_env(true).build();
                     let out = handle_pre_invocation(
                         &store,
                         embedder.as_ref(),
                         &input,
                         &ctx,
-                        scope_override.as_ref(),
+                        explicit_scope.as_ref(),
                     )?;
                     println!("{}", serde_json::to_string(&out)?);
                 }
                 HookEventArg::Stop => {
-                    let input: StopHookInput = serde_json::from_str(raw).unwrap_or_default();
-                    let out = handle_stop(&store, &input, &ctx, scope_override.as_ref())?;
+                    let input: StopHookInput = parse_hook_stdin(raw);
+                    let out = handle_stop(&store, &input, &ctx, explicit_scope.as_ref())?;
                     println!("{}", serde_json::to_string(&out)?);
                 }
                 HookEventArg::PostToolUse => {
-                    let input: PostToolUseInput = serde_json::from_str(raw).unwrap_or_default();
-                    let out = handle_post_tool_use(&store, &input, scope_override.as_ref())?;
+                    let input: PostToolUseInput = parse_hook_stdin(raw);
+                    let out = handle_post_tool_use(&store, &input, explicit_scope.as_ref())?;
                     println!("{}", serde_json::to_string(&out)?);
                 }
             }
         }
         Commands::Mcp => {
             let embedder = EmbedderConfig::from_env(true).build();
-            let wildcard = ScopeUri::parse("user:me/proj:*").unwrap_or(scope);
+            let default_scope = explicit_scope
+                .unwrap_or_else(|| ScopeUri::parse("user:me/proj:*").unwrap_or(scope));
             let server = McpServer::new(
                 &store,
                 embedder.as_ref(),
-                wildcard,
+                default_scope,
                 rules_md_path.as_deref(),
             );
             let stdin = io::stdin();
@@ -228,6 +238,16 @@ fn run() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn parse_hook_stdin<T: DeserializeOwned + Default>(raw: &str) -> T {
+    match serde_json::from_str(raw) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("eling warning: invalid hook JSON payload ({err}), using defaults");
+            T::default()
+        }
+    }
 }
 
 fn resolve_db_path(explicit: Option<PathBuf>) -> PathBuf {
@@ -252,16 +272,4 @@ fn resolve_rules_path(explicit: Option<PathBuf>) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn resolve_cli_scope(explicit: Option<&str>) -> Result<ScopeUri> {
-    if let Some(raw) = explicit {
-        return ScopeUri::parse(raw);
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        if let Some(name) = cwd.file_name().and_then(|n| n.to_str()) {
-            return Ok(ScopeUri::default_personal(name));
-        }
-    }
-    Ok(ScopeUri::default_personal("default"))
 }

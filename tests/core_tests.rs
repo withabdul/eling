@@ -1,59 +1,38 @@
+mod common;
+
 use serde_json::{json, Value};
 use std::io::{BufReader, Write};
 use tempfile::tempdir;
 
-use eling::consolidator::{ConsolidatorConfig, HeuristicConsolidator, SleepConsolidator};
-use eling::domain::{
+use common::KeywordEmbedder;
+use eling::core::domain::{
     CandidateKind, ItemStatus, ItemType, NewEvent, NewMemoryItem, RecallQuery, ScopeUri,
     VerificationStatus,
 };
-use eling::embedder::{Embedder, NoopEmbedder};
-use eling::error::Result;
-use eling::fast_path::{detect_directive, execute_fast_path, FastPathDirective, FastPathOutcome};
+use eling::core::error::Result;
+use eling::core::fast_path::{
+    detect_directive, execute_fast_path, FastPathDirective, FastPathOutcome,
+};
 use eling::hooks::{
     handle_post_tool_use, handle_pre_invocation, handle_stop, sanitize_transcript_content,
     CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput, StopHookInput,
     ToolCallPayload,
 };
+use eling::http::embedder::{Embedder, NoopEmbedder};
 use eling::mcp::McpServer;
 use eling::retrieval::HybridRetriever;
+use eling::sleep::{ConsolidatorConfig, HeuristicConsolidator, SleepConsolidator};
 use eling::store::MemoryStore;
 
-struct FakeSemanticEmbedder;
-
-impl FakeSemanticEmbedder {
-    fn encode(text: &str) -> Vec<f32> {
-        let lower = text.to_lowercase();
-        let mut vec = vec![0.01_f32; 4];
-        if lower.contains("database") || lower.contains("sqlite") || lower.contains("postgres") {
-            vec[0] = 1.0;
-        }
-        if lower.contains("auth") || lower.contains("oauth") || lower.contains("jwt") {
-            vec[1] = 1.0;
-        }
-        if lower.contains("deploy") || lower.contains("docker") || lower.contains("ci") {
-            vec[2] = 1.0;
-        }
-        if lower.contains("rust") || lower.contains("cargo") || lower.contains("clippy") {
-            vec[3] = 1.0;
-        }
-        vec
-    }
-}
-
-impl Embedder for FakeSemanticEmbedder {
-    fn model_name(&self) -> &str {
-        "fake-embeddinggemma-2"
-    }
-
-    fn embed_query(&self, text: &str) -> Result<Option<Vec<f32>>> {
-        Ok(Some(Self::encode(text)))
-    }
-
-    fn embed_documents(&self, texts: &[String]) -> Result<Vec<Option<Vec<f32>>>> {
-        Ok(texts.iter().map(|t| Some(Self::encode(t))).collect())
-    }
-}
+const FAKE_EMBEDDER: KeywordEmbedder = KeywordEmbedder::new(
+    "fake-embeddinggemma-2",
+    [
+        &["database", "sqlite", "postgres"],
+        &["auth", "oauth", "jwt"],
+        &["deploy", "docker", "ci"],
+        &["rust", "cargo", "clippy"],
+    ],
+);
 
 #[test]
 fn store_appends_verbatim_events_with_sha256_and_idempotency() -> Result<()> {
@@ -183,7 +162,10 @@ fn store_resolves_supersedes_chain_and_repairs_stale_lineage() -> Result<()> {
     let fetched_new = store.get_item(&new_fact.id)?.expect("new item exists");
 
     assert_eq!(fetched_old.status, ItemStatus::Superseded);
-    assert_eq!(fetched_old.valid_to.as_deref(), Some("2026-12-05T10:00:00Z"));
+    assert_eq!(
+        fetched_old.valid_to.as_deref(),
+        Some("2026-12-05T10:00:00Z")
+    );
     assert_eq!(fetched_derived.status, ItemStatus::Superseded);
     assert_eq!(fetched_new.status, ItemStatus::Active);
     Ok(())
@@ -208,8 +190,8 @@ fn hybrid_rrf_fuses_fts_and_dense_vectors_with_scope_isolation() -> Result<()> {
         &evt_alpha.id,
         CandidateKind::RawEvent,
         &scope_alpha,
-        FakeSemanticEmbedder.model_name(),
-        &FakeSemanticEmbedder::encode(&evt_alpha.content_raw),
+        FAKE_EMBEDDER.model_name(),
+        &FAKE_EMBEDDER.encode(&evt_alpha.content_raw),
     )?;
 
     let evt_beta = store.append_event(NewEvent {
@@ -225,11 +207,11 @@ fn hybrid_rrf_fuses_fts_and_dense_vectors_with_scope_isolation() -> Result<()> {
         &evt_beta.id,
         CandidateKind::RawEvent,
         &scope_beta,
-        FakeSemanticEmbedder.model_name(),
-        &FakeSemanticEmbedder::encode(&evt_beta.content_raw),
+        FAKE_EMBEDDER.model_name(),
+        &FAKE_EMBEDDER.encode(&evt_beta.content_raw),
     )?;
 
-    let retriever = HybridRetriever::new(&store, &FakeSemanticEmbedder);
+    let retriever = HybridRetriever::new(&store, &FAKE_EMBEDDER);
     let result = retriever.recall(&RecallQuery::new("auth", scope_alpha))?;
 
     assert_eq!(result.raw_evidence.len(), 1);
@@ -285,20 +267,30 @@ fn delta_injection_deduplicates_across_conversation_turns() -> Result<()> {
 }
 
 #[test]
-fn fast_path_handles_multilingual_remember_forget_and_syncs_rules_md() -> Result<()> {
+fn fast_path_handles_multilingual_remember_forget_and_preserves_other_scopes() -> Result<()> {
     let dir = tempdir()?;
     let rules_path = dir.path().join("rules").join("AGENTS.md");
     let store = MemoryStore::open_in_memory()?;
-    let scope = ScopeUri::default_personal("eling");
+    let scope_eling = ScopeUri::default_personal("eling");
+    let scope_org = ScopeUri::parse("org:acme/proj:core")?;
 
     assert_eq!(
         detect_directive("Remember when we deployed yesterday?"),
         FastPathDirective::None
     );
 
+    let org_outcome = execute_fast_path(
+        &store,
+        &scope_org,
+        "s0",
+        "Always sign release artifacts with Sigstore",
+        Some(&rules_path),
+    )?;
+    assert!(matches!(org_outcome, FastPathOutcome::Remembered { .. }));
+
     let outcome = execute_fast_path(
         &store,
-        &scope,
+        &scope_eling,
         "s1",
         "Always run builds on GitHub CI instead of local machine",
         Some(&rules_path),
@@ -307,11 +299,12 @@ fn fast_path_handles_multilingual_remember_forget_and_syncs_rules_md() -> Result
 
     let rules_content = std::fs::read_to_string(&rules_path)?;
     assert!(rules_content.contains("Always run builds on GitHub CI"));
+    assert!(rules_content.contains("Always sign release artifacts with Sigstore"));
     assert!(rules_content.len() <= 20_000);
 
     let forget_outcome = execute_fast_path(
         &store,
-        &scope,
+        &scope_eling,
         "s1",
         "Lupakan GitHub CI",
         Some(&rules_path),
@@ -320,6 +313,7 @@ fn fast_path_handles_multilingual_remember_forget_and_syncs_rules_md() -> Result
 
     let updated_rules = std::fs::read_to_string(&rules_path)?;
     assert!(!updated_rules.contains("GitHub CI"));
+    assert!(updated_rules.contains("Always sign release artifacts with Sigstore"));
     Ok(())
 }
 
@@ -351,13 +345,9 @@ fn sleep_consolidator_respects_lease_lock_and_backfills_vectors() -> Result<()> 
 
     assert!(store.try_acquire_lease("sleep_consolidator", 9999, 120, |_| true)?);
 
-    let config = ConsolidatorConfig::new(scope.clone(), Some(rules_path.clone()));
-    let consolidator = SleepConsolidator::new(
-        &store,
-        &HeuristicConsolidator,
-        &FakeSemanticEmbedder,
-        config,
-    );
+    let config = ConsolidatorConfig::new(scope.clone(), Some(rules_path));
+    let consolidator =
+        SleepConsolidator::new(&store, &HeuristicConsolidator, &FAKE_EMBEDDER, config);
 
     let blocked = consolidator.run_once(1001, |_| true)?;
     assert!(!blocked.acquired_lease);
