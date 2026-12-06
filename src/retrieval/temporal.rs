@@ -25,6 +25,10 @@ impl TemporalIntent {
             || self.prefer_recent
             || self.prefer_earliest
     }
+
+    pub fn has_explicit_window(&self) -> bool {
+        !self.windows.is_empty()
+    }
 }
 
 pub fn parse_temporal_intent(query: &str, as_of: Option<&str>) -> TemporalIntent {
@@ -289,7 +293,19 @@ fn extract_relative_windows(
         });
     }
 
-    if lower.contains("last month")
+    if lower.contains("during the past month")
+        || lower.contains("in the past month")
+        || lower.contains("over the past month")
+        || lower.contains("in the last month")
+        || lower.contains("over the last month")
+    {
+        intent.windows.push(TemporalWindow {
+            start: now_dt - Duration::days(35),
+            end: now_dt + Duration::days(1),
+            half_width_days: 12.0,
+            month_hint: None,
+        });
+    } else if lower.contains("last month")
         || lower.contains("past month")
         || lower.contains("a month ago")
         || lower.contains("one month ago")
@@ -322,6 +338,45 @@ fn extract_relative_windows(
                 half_width_days: 10.0,
                 month_hint: Some(now_dt.month()),
             });
+        }
+    }
+
+    for idx in 0..words.len() {
+        if (words[idx] == "past" || words[idx] == "last") && idx + 2 < words.len() {
+            if let Some(n) = parse_small_quantity(&words[idx + 1]) {
+                let unit = words[idx + 2].as_str();
+                let span_days = match unit {
+                    "day" | "days" => Some(n + 2),
+                    "week" | "weeks" => Some(n * 7 + 4),
+                    "month" | "months" => Some(n * 31 + 7),
+                    "year" | "years" => Some(n * 366 + 14),
+                    _ => None,
+                };
+                if let Some(days) = span_days {
+                    intent.windows.push(TemporalWindow {
+                        start: now_dt - Duration::days(days),
+                        end: now_dt + Duration::days(1),
+                        half_width_days: ((days as f64) * 0.25).clamp(4.0, 20.0),
+                        month_hint: None,
+                    });
+                }
+            }
+        }
+        if words[idx] == "last" && idx + 1 < words.len() {
+            if let Some(target_wd) = parse_weekday_word(&words[idx + 1]) {
+                let mut delta = (now_dt.weekday().num_days_from_monday() as i64)
+                    - (target_wd.num_days_from_monday() as i64);
+                if delta <= 0 {
+                    delta += 7;
+                }
+                let center = now_dt - Duration::days(delta);
+                intent.windows.push(TemporalWindow {
+                    start: center - Duration::days(2),
+                    end: center + Duration::days(2),
+                    half_width_days: 3.5,
+                    month_hint: None,
+                });
+            }
         }
     }
 
@@ -359,21 +414,24 @@ fn extract_relative_windows(
 
 fn extract_weekdays(words: &[String], intent: &mut TemporalIntent) {
     for word in words {
-        let day = match word.as_str() {
-            "monday" => Some(Weekday::Mon),
-            "tuesday" => Some(Weekday::Tue),
-            "wednesday" => Some(Weekday::Wed),
-            "thursday" => Some(Weekday::Thu),
-            "friday" => Some(Weekday::Fri),
-            "saturday" => Some(Weekday::Sat),
-            "sunday" => Some(Weekday::Sun),
-            _ => None,
-        };
-        if let Some(wd) = day {
+        if let Some(wd) = parse_weekday_word(word) {
             if !intent.target_weekdays.contains(&wd) {
                 intent.target_weekdays.push(wd);
             }
         }
+    }
+}
+
+fn parse_weekday_word(word: &str) -> Option<Weekday> {
+    match word {
+        "monday" => Some(Weekday::Mon),
+        "tuesday" => Some(Weekday::Tue),
+        "wednesday" => Some(Weekday::Wed),
+        "thursday" => Some(Weekday::Thu),
+        "friday" => Some(Weekday::Fri),
+        "saturday" => Some(Weekday::Sat),
+        "sunday" => Some(Weekday::Sun),
+        _ => None,
     }
 }
 

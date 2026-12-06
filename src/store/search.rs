@@ -564,6 +564,51 @@ impl MemoryStore {
         Ok(ranked)
     }
 
+    pub fn best_vector_for_record(
+        &self,
+        record_id: &str,
+        query_vector: &[f32],
+    ) -> Result<Option<Vec<f32>>> {
+        if query_vector.is_empty() {
+            return Ok(None);
+        }
+        let normalized_q = normalize_vector(query_vector, None);
+        let dims = normalized_q.len() as i64;
+        let mut best_sim = f64::NEG_INFINITY;
+        let mut best_vec: Option<Vec<f32>> = None;
+
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT vector FROM memory_chunk_vectors
+                 WHERE record_id = ?1 AND dims = ?2",
+            )?;
+            let rows = stmt.query_map(params![record_id, dims], |row| row.get::<_, Vec<u8>>(0))?;
+            for row in rows {
+                let blob = row?;
+                let sim = dot_product_le_bytes(&normalized_q, &blob);
+                if sim > best_sim {
+                    best_sim = sim;
+                    best_vec = Some(decode_f32_le_bytes(&blob));
+                }
+            }
+        }
+
+        if best_vec.is_some() {
+            return Ok(best_vec);
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT vector FROM memory_vectors
+             WHERE record_id = ?1 AND dims = ?2",
+        )?;
+        let mut rows = stmt.query_map(params![record_id, dims], |row| row.get::<_, Vec<u8>>(0))?;
+        if let Some(row) = rows.next() {
+            let blob = row?;
+            return Ok(Some(decode_f32_le_bytes(&blob)));
+        }
+        Ok(None)
+    }
+
     pub fn search_by_entities(
         &self,
         query: &str,
@@ -938,6 +983,12 @@ fn dot_product_le_bytes(normalized_query: &[f32], blob: &[u8]) -> f64 {
         dot += f64::from(q) * f64::from(v);
     }
     dot
+}
+
+fn decode_f32_le_bytes(blob: &[u8]) -> Vec<f32> {
+    blob.chunks_exact(4)
+        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect()
 }
 
 pub fn matches_literal_or_glob(haystack: &str, pattern: &str, case_sensitive: bool) -> bool {

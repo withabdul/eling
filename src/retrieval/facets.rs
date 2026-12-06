@@ -15,6 +15,8 @@ const CLAUSE_SEPARATORS: &[&str] = &[
     " or ",
     " before ",
     " after ",
+    " when ",
+    " while ",
     " and ",
 ];
 
@@ -84,7 +86,8 @@ pub fn extract_query_facets(query: &str) -> Vec<String> {
         for sep in CLAUSE_SEPARATORS {
             if let Some(parts) = split_case_insensitive(trimmed, sep) {
                 if parts.len() >= 2 {
-                    let is_temporal_split = *sep == " before " || *sep == " after ";
+                    let is_temporal_split =
+                        matches!(*sep, " before " | " after " | " when " | " while ");
                     let cleaned_parts: Vec<String> =
                         parts.into_iter().map(|p| clean_clause(&p)).collect();
                     let counts: Vec<usize> = cleaned_parts

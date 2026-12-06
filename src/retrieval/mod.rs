@@ -6,7 +6,8 @@ pub mod temporal;
 use std::collections::{HashMap, HashSet};
 
 use crate::core::domain::{
-    CandidateKind, ItemStatus, MemoryItem, RecallQuery, RecallResult, ScoredCandidate,
+    normalize_vector, CandidateKind, ItemStatus, MemoryItem, RecallQuery, RecallResult,
+    ScoredCandidate,
 };
 use crate::core::error::Result;
 use crate::core::similarity::{jaccard_similarity, meaningful_tokens};
@@ -23,8 +24,6 @@ pub use temporal::{parse_temporal_intent, temporal_alignment_score, TemporalInte
 
 const RANK_K: f64 = 20.0;
 const READ_NEAR_DUPLICATE_THRESHOLD: f64 = 0.72;
-const CROSS_SESSION_DUPLICATE_THRESHOLD: f64 = 0.92;
-const LONG_SESSION_MIN_CHARS: usize = 600;
 
 #[derive(Debug, Default, Clone)]
 struct CandidateSignals {
@@ -78,7 +77,8 @@ impl<'a> HybridRetriever<'a> {
             self.store
                 .search_fts_phrases(&query.text, &query.scope_uri, candidate_pool)?;
 
-        let (vec_doc_hits, vec_chunk_hits) = match self.embedder.embed_query(&query.text)? {
+        let query_vector = self.embedder.embed_query(&query.text)?;
+        let (vec_doc_hits, vec_chunk_hits) = match query_vector {
             Some(ref qvec) => (
                 self.store
                     .search_vectors(qvec, &query.scope_uri, candidate_pool)?,
@@ -285,7 +285,6 @@ impl<'a> HybridRetriever<'a> {
         let temporal_ref = query.reference_time.as_deref().or(query.as_of.as_deref());
         let temporal_intent = parse_temporal_intent(&query.text, temporal_ref);
 
-        let mut max_pre_temporal = 0.0_f64;
         for (loaded, doc_tokens) in loaded_active.iter_mut().zip(doc_token_sets.iter()) {
             let sig = signals.get(&loaded.key).cloned().unwrap_or_default();
             let d_ch = dense_channel.get(&loaded.key).copied().unwrap_or(0.0);
@@ -294,7 +293,7 @@ impl<'a> HybridRetriever<'a> {
             let idf_cov = idf_weighted_coverage(&q_tokens, doc_tokens, &idf_map, &proper_nouns);
 
             let mut score = if has_dense {
-                0.56 * d_ch + 0.25 * l_ch + 0.11 * idf_cov + 0.08 * (d_ch * l_ch).sqrt()
+                0.60 * d_ch + 0.23 * l_ch + 0.09 * idf_cov + 0.08 * (d_ch * l_ch).sqrt()
             } else {
                 0.72 * l_ch + 0.28 * idf_cov
             };
@@ -324,23 +323,49 @@ impl<'a> HybridRetriever<'a> {
             }
 
             loaded.candidate.score = score;
-            if score > max_pre_temporal {
-                max_pre_temporal = score;
+        }
+
+        if let Some(ref qvec) = query_vector {
+            if has_dense && loaded_active.len() >= 3 {
+                let prf_channel = self.compute_rocchio_prf_channel(
+                    qvec,
+                    &query.scope_uri,
+                    candidate_pool,
+                    prefer_user_chunks,
+                    &loaded_active,
+                    &dense_channel,
+                )?;
+                for loaded in &mut loaded_active {
+                    let prf_s = prf_channel.get(&loaded.key).copied().unwrap_or(0.0);
+                    if prf_s > 0.0 {
+                        loaded.candidate.score += 0.12 * prf_s;
+                    }
+                }
             }
         }
 
+        let max_pre_temporal = loaded_active
+            .iter()
+            .map(|c| c.candidate.score)
+            .fold(0.0_f64, f64::max);
+
         if temporal_intent.has_signal() && max_pre_temporal > 0.0 {
+            let temp_weight = if temporal_intent.has_explicit_window() {
+                0.22
+            } else {
+                0.06
+            };
             for loaded in &mut loaded_active {
                 let rel_gate = (loaded.candidate.score / max_pre_temporal)
                     .clamp(0.0, 1.0)
-                    .sqrt();
+                    .powf(0.65);
                 let t_score = temporal_alignment_score(
                     &temporal_intent,
                     &loaded.candidate.occurred_at,
                     temporal_ref,
                     &loaded.candidate.content,
                 );
-                loaded.candidate.score += 0.10 * rel_gate * t_score;
+                loaded.candidate.score += temp_weight * rel_gate * t_score;
             }
         }
 
@@ -378,20 +403,15 @@ impl<'a> HybridRetriever<'a> {
             if !seen_normalized.insert(norm) {
                 continue;
             }
-            let is_long = cand.content.chars().count() >= LONG_SESSION_MIN_CHARS;
             let tokens = meaningful_tokens(&cand.content);
             if tokens.len() >= 3 {
                 let duplicate = selected_tokens.iter().any(|(prev_sid, prev_tokens)| {
-                    let distinct_sessions = is_long
-                        && loaded.session_id.is_some()
+                    let distinct_sessions = loaded.session_id.is_some()
                         && prev_sid.is_some()
                         && loaded.session_id != *prev_sid;
-                    let threshold = if distinct_sessions {
-                        CROSS_SESSION_DUPLICATE_THRESHOLD
-                    } else {
-                        READ_NEAR_DUPLICATE_THRESHOLD
-                    };
-                    jaccard_similarity(&tokens, prev_tokens) >= threshold
+                    let similar =
+                        jaccard_similarity(&tokens, prev_tokens) >= READ_NEAR_DUPLICATE_THRESHOLD;
+                    !distinct_sessions && similar
                 });
                 if duplicate {
                     continue;
@@ -556,6 +576,71 @@ impl<'a> HybridRetriever<'a> {
             }
         }
         Ok(())
+    }
+
+    fn compute_rocchio_prf_channel(
+        &self,
+        qvec: &[f32],
+        scope_uri: &crate::core::domain::ScopeUri,
+        candidate_pool: usize,
+        prefer_user_chunks: bool,
+        loaded_active: &[LoadedCandidate],
+        dense_channel: &HashMap<(String, CandidateKind), f64>,
+    ) -> Result<HashMap<(String, CandidateKind), f64>> {
+        let mut ranked_anchors: Vec<(&LoadedCandidate, f64)> = loaded_active
+            .iter()
+            .filter(|c| dense_channel.get(&c.key).copied().unwrap_or(0.0) >= 0.60)
+            .map(|c| (c, c.candidate.score))
+            .collect();
+        if ranked_anchors.is_empty() {
+            return Ok(HashMap::new());
+        }
+        ranked_anchors.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let mut anchor_vecs: Vec<Vec<f32>> = Vec::new();
+        for (cand, _) in ranked_anchors.into_iter().take(2) {
+            if let Some(vec) = self.store.best_vector_for_record(&cand.candidate.id, qvec)? {
+                if vec.len() == qvec.len() {
+                    anchor_vecs.push(vec);
+                }
+            }
+        }
+        if anchor_vecs.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let mut blended = vec![0.0_f32; qvec.len()];
+        match anchor_vecs.as_slice() {
+            [v1] => {
+                for i in 0..qvec.len() {
+                    blended[i] = 0.76 * qvec[i] + 0.24 * v1[i];
+                }
+            }
+            [v1, v2, ..] => {
+                for i in 0..qvec.len() {
+                    blended[i] = 0.72 * qvec[i] + 0.18 * v1[i] + 0.10 * v2[i];
+                }
+            }
+            [] => return Ok(HashMap::new()),
+        }
+        let q_prf = normalize_vector(&blended, None);
+
+        let mut prf_signals: HashMap<(String, CandidateKind), CandidateSignals> = HashMap::new();
+        for (id, kind, score) in self.store.search_vectors(&q_prf, scope_uri, candidate_pool)? {
+            prf_signals.entry((id, kind)).or_default().dense_doc = score;
+        }
+        for (id, kind, max_s, top2_s) in self.store.search_chunk_vectors(
+            &q_prf,
+            scope_uri,
+            candidate_pool,
+            prefer_user_chunks,
+        )? {
+            let e = prf_signals.entry((id, kind)).or_default();
+            e.dense_chunk_max = max_s;
+            e.dense_chunk_top2 = top2_s;
+        }
+
+        Ok(compute_dense_channel(&prf_signals))
     }
 }
 
