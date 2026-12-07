@@ -5,11 +5,14 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
-use crate::core::domain::{RecallQuery, ScopeUri};
+use crate::core::domain::{ItemType, NewEvent, RecallQuery, ScopeUri, VerificationStatus};
 use crate::core::error::Result;
-use crate::core::fast_path::sync_standing_rules_file;
+use crate::core::fast_path::{store_remembered_item, sync_standing_rules_file, RememberRequest};
+use crate::hooks::system_pid_alive;
 use crate::http::embedder::Embedder;
+use crate::http::llm::LlmConfig;
 use crate::retrieval::{render_context_blocks, HybridRetriever};
+use crate::sleep::{ConsolidatorConfig, SleepConsolidator};
 use crate::store::MemoryStore;
 
 #[derive(Debug, Deserialize)]
@@ -154,6 +157,9 @@ impl<'a> McpServer<'a> {
             "memory_timeline" => self.tool_memory_timeline(&args),
             "memory_forget" => self.tool_memory_forget(&args),
             "memory_grep" => self.tool_memory_grep(&args),
+            "memory_ingest" => self.tool_memory_ingest(&args),
+            "memory_remember" => self.tool_memory_remember(&args),
+            "memory_sleep" => self.tool_memory_sleep(&args),
             _ => Err(format!("unknown tool: {name}")),
         };
 
@@ -314,6 +320,147 @@ impl<'a> McpServer<'a> {
             ));
         }
         Ok(out)
+    }
+
+    fn tool_memory_ingest(&self, args: &Value) -> std::result::Result<String, String> {
+        let text = args
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if text.is_empty() {
+            return Err("text parameter is required".to_string());
+        }
+        let scope = self.parse_scope(args)?;
+        let author = args
+            .get("author")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("user")
+            .to_string();
+        let session_id = args
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("mcp-session")
+            .to_string();
+        let occurred_at = args
+            .get("occurred_at")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let verified = args
+            .get("verified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let verification_status = if verified {
+            VerificationStatus::UserConfirmed
+        } else {
+            VerificationStatus::Unverified
+        };
+
+        let event = self
+            .store
+            .append_event(NewEvent {
+                session_id,
+                scope_uri: scope,
+                author_id: author,
+                content_raw: text.to_string(),
+                occurred_at,
+                verification_status,
+                idempotency_key: None,
+            })
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&event).map_err(|e| e.to_string())
+    }
+
+    fn tool_memory_remember(&self, args: &Value) -> std::result::Result<String, String> {
+        let content = args
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if content.is_empty() {
+            return Err("content parameter is required".to_string());
+        }
+        let item_type_raw = args
+            .get("item_type")
+            .and_then(Value::as_str)
+            .unwrap_or("standing_rule")
+            .trim();
+        let item_type = match item_type_raw {
+            "standing_rule" => ItemType::StandingRule,
+            "preference" => ItemType::Preference,
+            "semantic_fact" => ItemType::SemanticFact,
+            other => {
+                return Err(format!(
+                    "unsupported item_type '{other}': expected standing_rule, preference, or semantic_fact"
+                ));
+            }
+        };
+        let scope = self.parse_scope(args)?;
+        let session_id = args
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("mcp-session");
+
+        let (item, superseded_id) = store_remembered_item(
+            self.store,
+            RememberRequest {
+                scope_uri: &scope,
+                session_id,
+                raw_content: content,
+                item_content: content.to_string(),
+                item_type,
+            },
+            self.rules_md_path,
+        )
+        .map_err(|e| e.to_string())?;
+
+        match superseded_id {
+            Some(old_id) => Ok(format!(
+                "Stored {} [id={}, supersedes={}]: {}",
+                item.item_type.as_str(),
+                item.id,
+                old_id,
+                item.content
+            )),
+            None => Ok(format!(
+                "Stored {} [id={}]: {}",
+                item.item_type.as_str(),
+                item.id,
+                item.content
+            )),
+        }
+    }
+
+    fn tool_memory_sleep(&self, args: &Value) -> std::result::Result<String, String> {
+        let scope = self.parse_scope(args)?;
+        let batch_limit = args
+            .get("batch_limit")
+            .and_then(Value::as_u64)
+            .map(|n| (n as usize).clamp(1, 500))
+            .unwrap_or(100);
+        let reembed = args
+            .get("reembed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let llm = LlmConfig::from_env().build();
+        let mut config = ConsolidatorConfig::new(scope, self.rules_md_path.map(Path::to_path_buf));
+        config.batch_limit = batch_limit;
+        config.reembed = reembed;
+
+        let consolidator = SleepConsolidator::new(self.store, llm.as_ref(), self.embedder, config);
+        let report = consolidator
+            .run_once(std::process::id(), system_pid_alive)
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&report).map_err(|e| e.to_string())
     }
 }
 

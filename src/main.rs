@@ -1,5 +1,4 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use serde::de::DeserializeOwned;
 use std::io::{self, Read};
 use std::path::PathBuf;
 
@@ -7,9 +6,7 @@ use eling::core::domain::{NewEvent, RecallQuery, ScopeUri, VerificationStatus};
 use eling::core::error::Result;
 use eling::core::fast_path::sync_standing_rules_file;
 use eling::hooks::{
-    handle_post_tool_use, handle_pre_invocation, handle_session_start, handle_stop,
-    system_pid_alive, CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput,
-    StopHookInput,
+    dispatch_hook, system_pid_alive, HookContext, HookDispatch, HookEventKind, HookHarness,
 };
 use eling::http::embedder::EmbedderConfig;
 use eling::http::llm::LlmConfig;
@@ -86,14 +83,35 @@ enum Commands {
         #[arg(long, default_value_t = 100)]
         batch_limit: usize,
         #[arg(long)]
+        reembed: bool,
+        #[arg(long)]
         json: bool,
     },
     RulesSync,
     Hook {
+        #[arg(long, value_enum, default_value_t = HookHarnessArg::Antigravity)]
+        harness: HookHarnessArg,
         #[arg(value_enum)]
         event: HookEventArg,
     },
     Mcp,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum HookHarnessArg {
+    Antigravity,
+    Codex,
+    Cursor,
+}
+
+impl From<HookHarnessArg> for HookHarness {
+    fn from(value: HookHarnessArg) -> Self {
+        match value {
+            HookHarnessArg::Antigravity => Self::Antigravity,
+            HookHarnessArg::Codex => Self::Codex,
+            HookHarnessArg::Cursor => Self::Cursor,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -102,6 +120,17 @@ enum HookEventArg {
     PreInvocation,
     Stop,
     PostToolUse,
+}
+
+impl From<HookEventArg> for HookEventKind {
+    fn from(value: HookEventArg) -> Self {
+        match value {
+            HookEventArg::SessionStart => Self::SessionStart,
+            HookEventArg::PreInvocation => Self::PreInvocation,
+            HookEventArg::Stop => Self::Stop,
+            HookEventArg::PostToolUse => Self::PostToolUse,
+        }
+    }
 }
 
 fn main() {
@@ -206,11 +235,16 @@ fn run() -> Result<()> {
             let events = store.timeline(&scope, since.as_deref(), until.as_deref(), limit)?;
             println!("{}", serde_json::to_string_pretty(&events)?);
         }
-        Commands::Sleep { batch_limit, json } => {
+        Commands::Sleep {
+            batch_limit,
+            reembed,
+            json,
+        } => {
             let embedder = EmbedderConfig::from_env_for_sleep().build();
             let llm = LlmConfig::from_env().build();
             let mut config = ConsolidatorConfig::new(scope, rules_md_path);
             config.batch_limit = batch_limit;
+            config.reembed = reembed;
             let consolidator =
                 SleepConsolidator::new(&store, llm.as_ref(), embedder.as_ref(), config);
             let report = consolidator.run_once(std::process::id(), system_pid_alive)?;
@@ -222,42 +256,21 @@ fn run() -> Result<()> {
             let target = rules_md_path.unwrap_or_else(|| PathBuf::from("rules/AGENTS.md"));
             sync_standing_rules_file(&store, explicit_scope.as_ref(), &target)?;
         }
-        Commands::Hook { event } => {
+        Commands::Hook { harness, event } => {
             let mut stdin_buf = String::new();
             io::stdin().read_to_string(&mut stdin_buf)?;
             let trimmed = stdin_buf.trim_start_matches('\u{feff}').trim();
             let raw = if trimmed.is_empty() { "{}" } else { trimmed };
             let ctx = HookContext::new(db_path, rules_md_path);
-
-            match event {
-                HookEventArg::SessionStart => {
-                    let input: CommonHookInput = parse_hook_stdin(raw);
-                    let out = handle_session_start(&store, &input, &ctx)?;
-                    println!("{}", serde_json::to_string(&out)?);
-                }
-                HookEventArg::PreInvocation => {
-                    let input: PreInvocationInput = parse_hook_stdin(raw);
-                    let embedder = EmbedderConfig::from_env(true).build();
-                    let out = handle_pre_invocation(
-                        &store,
-                        embedder.as_ref(),
-                        &input,
-                        &ctx,
-                        explicit_scope.as_ref(),
-                    )?;
-                    println!("{}", serde_json::to_string(&out)?);
-                }
-                HookEventArg::Stop => {
-                    let input: StopHookInput = parse_hook_stdin(raw);
-                    let out = handle_stop(&store, &input, &ctx, explicit_scope.as_ref())?;
-                    println!("{}", serde_json::to_string(&out)?);
-                }
-                HookEventArg::PostToolUse => {
-                    let input: PostToolUseInput = parse_hook_stdin(raw);
-                    let out = handle_post_tool_use(&store, &input, explicit_scope.as_ref())?;
-                    println!("{}", serde_json::to_string(&out)?);
-                }
-            }
+            let embedder = EmbedderConfig::from_env(true).build();
+            let dispatch = HookDispatch {
+                store: &store,
+                embedder: embedder.as_ref(),
+                ctx: &ctx,
+                scope_override: explicit_scope.as_ref(),
+            };
+            let out = dispatch_hook(harness.into(), event.into(), raw, &dispatch)?;
+            println!("{}", serde_json::to_string(&out)?);
         }
         Commands::Mcp => {
             let embedder = EmbedderConfig::from_env(true).build();
@@ -276,16 +289,6 @@ fn run() -> Result<()> {
     }
 
     Ok(())
-}
-
-fn parse_hook_stdin<T: DeserializeOwned + Default>(raw: &str) -> T {
-    match serde_json::from_str(raw) {
-        Ok(parsed) => parsed,
-        Err(err) => {
-            eprintln!("eling warning: invalid hook JSON payload ({err}), using defaults");
-            T::default()
-        }
-    }
 }
 
 fn resolve_db_path(explicit: Option<PathBuf>) -> PathBuf {

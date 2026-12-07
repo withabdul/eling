@@ -1,3 +1,4 @@
+pub mod adapter;
 pub mod process;
 pub mod transcript;
 
@@ -15,6 +16,7 @@ use crate::http::embedder::Embedder;
 use crate::retrieval::{render_context_blocks, HybridRetriever};
 use crate::store::MemoryStore;
 
+pub use adapter::{dispatch_hook, HookDispatch, HookEventKind, HookHarness};
 pub use process::{spawn_detached_sleep, system_pid_alive};
 pub use transcript::{ingest_transcript_delta, sanitize_transcript_content};
 
@@ -363,12 +365,19 @@ fn format_tool_failure_receipt(tool_name: &str, args: Option<&Value>, err_str: &
         .and_then(|v| {
             v.get("CommandLine")
                 .or_else(|| v.get("command"))
+                .or_else(|| v.get("cmd"))
                 .or_else(|| v.get("Path"))
                 .or_else(|| v.get("path"))
         })
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.replace(['\r', '\n'], " ")
+                .chars()
+                .take(160)
+                .collect::<String>()
+        });
     let clean_err: String = err_str
         .replace(['\r', '\n'], " ")
         .chars()
@@ -380,23 +389,58 @@ fn format_tool_failure_receipt(tool_name: &str, args: Option<&Value>, err_str: &
     }
 }
 
+fn is_shell_tool_name(tool_name: &str) -> bool {
+    matches!(
+        tool_name.to_lowercase().as_str(),
+        "run_command"
+            | "bash"
+            | "shell"
+            | "shell_command"
+            | "exec_command"
+            | "execute_command"
+            | "terminal"
+    )
+}
+
 fn format_tool_receipt(tool_name: &str, args: Option<&Value>) -> Option<String> {
-    let lower = tool_name.to_lowercase();
-    if lower != "run_command" {
+    if !is_shell_tool_name(tool_name) {
         return None;
     }
     let cmd = args
-        .and_then(|v| v.get("CommandLine").or_else(|| v.get("command")))
+        .and_then(|v| {
+            v.get("CommandLine")
+                .or_else(|| v.get("command"))
+                .or_else(|| v.get("cmd"))
+                .or_else(|| v.get("script"))
+        })
         .and_then(Value::as_str)?
         .trim();
-    let cmd_lower = cmd.to_lowercase();
-    let is_verification = cmd_lower.contains("test")
-        || cmd_lower.contains("clippy")
-        || cmd_lower.contains("lint")
-        || cmd_lower.contains("check")
-        || cmd_lower.contains("build");
-    if !is_verification {
+    if cmd.is_empty() || cmd.lines().count() > 4 {
         return None;
     }
-    Some(format!("Verified command succeeded: {cmd}"))
+    let has_verification_verb = cmd
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(|tok| {
+            matches!(
+                tok.to_lowercase().as_str(),
+                "test"
+                    | "tests"
+                    | "clippy"
+                    | "lint"
+                    | "check"
+                    | "build"
+                    | "pytest"
+                    | "jest"
+                    | "vitest"
+                    | "tsc"
+                    | "eslint"
+                    | "ruff"
+                    | "mypy"
+            )
+        });
+    if !has_verification_verb {
+        return None;
+    }
+    let compact: String = cmd.replace(['\r', '\n'], " ").chars().take(240).collect();
+    Some(format!("Verified command succeeded: {compact}"))
 }

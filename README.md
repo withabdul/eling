@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![LongMemEval-S R@5](https://img.shields.io/badge/LongMemEval--S%20R%405-99.6%25%20%280--LLM%29-brightgreen)](docs/benchmarks/longmemeval/RESULTS.md)
 
-> **Local-first, high-recall long-term memory engine and Antigravity plugin for AI coding agents — built in Rust as a single SQLite-backed binary.**
+> **Local-first, high-recall long-term memory engine for AI coding agents (Antigravity, Codex CLI, Cursor, OpenCode, and any MCP client) — built in Rust as a single SQLite-backed binary.**
 
 *Eling* (Javanese for *"to remember / stay mindful"*) gives personal AI assistants and coding agents reliable long-term memory without cloud lock-in, heavy vector databases, or expensive per-message LLM write calls.
 
@@ -60,7 +60,7 @@ flowchart TD
 | **Retrieval Pipeline** | FTS5 BM25 + Local Embeddings + Entity Graph + RRF + SQE + Literal Grep | ChromaDB dense vectors + hybrid heuristics (+ optional LLM reranker) | Semantic + BM25 + Entity + Temporal rank fusion | Semantic + hybrid search injecting raw source chunks |
 | **Fully Offline / Zero-API** | **Yes** (FTS-only or local `embeddinggemma-2` / ONNX) | **Yes** (Raw / Hybrid modes) | Partial (requires local LLM + embedder + vector DB) | Cloud-first API |
 | **Hard-Scrub Unlearning** | **Transactional scrub** across L0, L1, FTS5, vectors, graph, `AGENTS.md` | Delete / re-index | API delete | Versioning (`updates`/`extends`/`derives`) + delete |
-| **Coding Agent Integration** | Native Antigravity hooks + MCP server + `rules/AGENTS.md` | MCP server + CLI | SDK + MCP integrations | API + SDK + MCP |
+| **Coding Agent Integration** | Multi-harness MCP server + CLI + hooks (Antigravity, Codex, Cursor, OpenCode) + `AGENTS.md` | MCP server + CLI | SDK + MCP integrations | API + SDK + MCP |
 | **License** | MIT | MIT | Apache-2.0 (OSS) / Proprietary (Platform v3) | MIT (OSS repo) / Managed SaaS |
 
 ### LongMemEval-S (500 Questions)
@@ -95,18 +95,28 @@ flowchart TD
 
 ## Quick Start (For Humans)
 
-### 1. Install as an Antigravity Plugin
+### 1. Install for Your Harness
 
-Download the release archive (`eling-<target>.zip` or `.tar.gz`) from GitHub Releases and extract the `eling/` folder into:
+#### Antigravity Plugin (Native)
+
+Download `eling-<target>.zip` (or `.tar.gz`) from GitHub Releases and extract the `eling/` folder into:
 
 ```text
 ~/.gemini/config/plugins/eling/
 ```
 
-The plugin automatically wires:
-- **Lifecycle Hooks** (`SessionStart`, `PreInvocation`, `Stop`, `PostToolUse`) via `plugin/hooks.*.json`
-- **MCP Server** (`eling mcp`) via `plugin/mcp_config.*.json`
-- **Standing Rules File** (`rules/AGENTS.md`)
+The plugin automatically wires lifecycle hooks (`SessionStart`, `PreInvocation`, `Stop`, `PostToolUse`), MCP (`eling mcp`), and `rules/AGENTS.md`.
+
+#### Multi-Harness Standalone (`Codex CLI`, `Cursor`, `OpenCode`, Any MCP Client)
+
+Download `eling-cli-<target>.zip` (or `.tar.gz`), place `eling` on your `PATH`, and copy the matching template from `integrations/`:
+
+| Harness | Config Templates | Hook Adapter / Integration |
+|---|---|---|
+| **Codex CLI** | `integrations/codex/hooks.json`, `integrations/codex/config.mcp.toml` | `eling hook --harness codex <event>` + MCP + `AGENTS.md` |
+| **Cursor** | `integrations/cursor/hooks.json`, `integrations/cursor/mcp.json` | `eling hook --harness cursor <event>` + MCP |
+| **OpenCode** | `integrations/opencode/opencode.json`, `integrations/opencode/eling-plugin.ts` | Native MCP + thin Bun plugin + `AGENTS.md` |
+| **Any MCP Client** | `integrations/mcp/generic.json` | Full read/write/sleep via 7 stdio MCP tools (`eling mcp`) |
 
 ### 2. Use Directly via CLI
 
@@ -128,6 +138,9 @@ eling timeline --limit 20
 
 # Run one-shot off-path consolidation manually
 eling sleep --json
+
+# Clear stored vectors and backfill all records after changing embedding model or dims
+eling sleep --reembed --json
 
 # Permanently scrub a topic across all tables, indexes, and AGENTS.md
 eling forget "temporary staging token"
@@ -159,6 +172,9 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 | `memory_timeline` | Chronological verbatim L0 event inspection | *(none)* | `scope_uri`, `since` (ISO-8601), `until` (ISO-8601), `limit` (`1..100`) |
 | `memory_grep` | Exact literal or `*` glob search on raw L0 events for error codes, paths, symbols | `pattern` (`string`) | `scope_uri`, `case_sensitive` (`bool`), `limit` (`1..50`) |
 | `memory_forget` | Complete unlearning + lineage repair + `AGENTS.md` sync | `query` (`string`) | `scope_uri` |
+| `memory_ingest` | Zero-LLM verbatim append to L0 event ledger from any MCP client | `text` (`string`) | `scope_uri`, `author`, `session_id`, `occurred_at`, `verified` (`bool`) |
+| `memory_remember` | Store active user-confirmed `standing_rule`, `preference`, or `semantic_fact` + `AGENTS.md` sync | `content` (`string`) | `item_type`, `scope_uri`, `session_id` |
+| `memory_sleep` | Run lease-guarded one-shot sleep consolidation and vector backfill | *(none)* | `scope_uri`, `batch_limit` (`1..500`), `reembed` (`bool`) |
 
 ### Rendered Context Block Contract
 
@@ -231,13 +247,16 @@ src/
 │   ├── embedder.rs      # Ollama, OpenAI-compatible, and optional local-onnx embedders
 │   └── llm.rs           # Gemini and OpenAI-compatible off-path sleep consolidation clients
 ├── hooks/
-│   ├── mod.rs           # SessionStart, PreInvocation, Stop, PostToolUse (success + failure)
+│   ├── mod.rs           # SessionStart, PreInvocation, Stop, PostToolUse (multi-harness shell receipts)
+│   ├── adapter.rs       # Harness adapters normalizing stdin/stdout for Antigravity, Codex, and Cursor
 │   ├── transcript.rs    # Incremental JSONL transcript reader and XML wrapper sanitizer
 │   └── process.rs       # Detached sleep worker spawner and cross-platform PID liveness
 ├── mcp/
-│   ├── mod.rs           # Stdio JSON-RPC 2.0 MCP server
+│   ├── mod.rs           # Stdio JSON-RPC 2.0 MCP server (7 read/write/sleep tools)
 │   └── tools.rs         # MCP tool JSON schemas
 └── main.rs              # CLI entry point (ingest, recall, grep, forget, timeline, sleep, hook, mcp)
+
+integrations/            # Ready-to-use configs for Codex CLI, Cursor, OpenCode, and generic MCP clients
 
 tests/
 ├── core_tests.rs        # Store, retrieval, fast-path, sleep curation, hooks, and MCP tests

@@ -36,6 +36,7 @@ pub struct ConsolidatorConfig {
     pub decay_after_days: i64,
     pub decay_factor: f64,
     pub archive_confidence_threshold: f64,
+    pub reembed: bool,
     pub rules_md_path: Option<PathBuf>,
     pub default_scope: ScopeUri,
 }
@@ -50,6 +51,7 @@ impl ConsolidatorConfig {
             decay_after_days: 30,
             decay_factor: 0.85,
             archive_confidence_threshold: 0.35,
+            reembed: false,
             rules_md_path,
             default_scope,
         }
@@ -67,6 +69,8 @@ pub struct SleepReport {
     pub failed_events_pruned: usize,
     pub items_folded: usize,
     pub items_decayed: usize,
+    #[serde(default)]
+    pub vectors_cleared: usize,
     pub vectors_backfilled: usize,
     pub rules_synced: bool,
 }
@@ -245,9 +249,16 @@ impl<'a> SleepConsolidator<'a> {
             self.config.archive_confidence_threshold,
         )?;
 
-        let unembedded = self
-            .store
-            .list_unembedded_records(self.config.embed_batch_limit)?;
+        if self.config.reembed && self.embedder.model_name() != "none" {
+            report.vectors_cleared = self.store.clear_all_vectors()?;
+        }
+
+        let embed_limit = if self.config.reembed {
+            self.config.embed_batch_limit.max(10_000)
+        } else {
+            self.config.embed_batch_limit
+        };
+        let unembedded = self.store.list_unembedded_records(embed_limit)?;
         if !unembedded.is_empty() && self.embedder.model_name() != "none" {
             let request_batch_size = self.config.embed_request_batch_size.max(1);
             let is_gemma = self.embedder.model_name().to_lowercase().contains("gemma");

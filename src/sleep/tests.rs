@@ -1,8 +1,9 @@
 use std::sync::Mutex;
 
-use crate::core::domain::{NewEvent, ScopeUri, VerificationStatus};
+use crate::core::domain::{CandidateKind, ItemType, NewEvent, ScopeUri, VerificationStatus};
 use crate::core::error::Result;
 use crate::http::embedder::Embedder;
+use crate::http::llm::LlmConsolidationClient;
 use crate::store::MemoryStore;
 
 use super::{
@@ -122,5 +123,69 @@ fn sleep_backfill_stops_after_consecutive_embedding_failures() -> Result<()> {
 
     assert_eq!(embedder.recorded_sizes(), vec![4, 4]);
     assert_eq!(report.vectors_backfilled, 0);
+    Ok(())
+}
+
+#[test]
+fn heuristic_keeps_routine_tool_receipts_as_episodic_notes_not_skills() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    let receipt = store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "tool".to_string(),
+        content_raw: "Verified command succeeded: cargo test --all-targets".to_string(),
+        occurred_at: Some("2026-12-07T08:00:00Z".to_string()),
+        verification_status: VerificationStatus::ToolVerified,
+        idempotency_key: None,
+    })?;
+    let explicit_skill = store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope,
+        author_id: "user".to_string(),
+        content_raw: "Workaround: run cargo fmt before pushing to CI".to_string(),
+        occurred_at: Some("2026-12-07T08:01:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+
+    let extracted = HeuristicConsolidator.extract_items(&[receipt, explicit_skill])?;
+    assert_eq!(extracted.len(), 2);
+    assert_eq!(extracted[0].item_type, ItemType::EpisodicNote);
+    assert_eq!(extracted[1].item_type, ItemType::ProceduralSkill);
+    Ok(())
+}
+
+#[test]
+fn sleep_reembed_clears_existing_vectors_and_backfills_all() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    let evt = store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "ok 1".to_string(),
+        occurred_at: None,
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    store.upsert_vector(
+        &evt.id,
+        CandidateKind::RawEvent,
+        &scope,
+        "old-model",
+        &[1.0, 0.0, 0.0],
+    )?;
+
+    let embedder = RecordingEmbedder::new(vec![]);
+    let llm = HeuristicConsolidator;
+    let mut config = ConsolidatorConfig::new(scope, None);
+    config.reembed = true;
+
+    let consolidator = SleepConsolidator::new(&store, &llm, &embedder, config);
+    let report = consolidator.run_once(2, |_| false)?;
+
+    assert_eq!(report.vectors_cleared, 1);
+    assert_eq!(report.vectors_backfilled, 1);
     Ok(())
 }

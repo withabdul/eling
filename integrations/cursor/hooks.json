@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "eling hook --harness cursor pre-invocation"
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "eling hook --harness cursor post-tool-use"
+      }
+    ],
+    "stop": [
+      {
+        "command": "eling hook --harness cursor stop"
+      }
+    ]
+  }
+}

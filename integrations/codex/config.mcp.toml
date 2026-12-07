@@ -1,0 +1,3 @@
+[mcp_servers.eling]
+command = "eling"
+args = ["mcp"]

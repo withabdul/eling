@@ -203,6 +203,14 @@ impl MemoryStore {
         Ok(None)
     }
 
+    pub fn clear_all_vectors(&self) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let doc_rows = tx.execute("DELETE FROM memory_vectors", [])?;
+        let chunk_rows = tx.execute("DELETE FROM memory_chunk_vectors", [])?;
+        tx.commit()?;
+        Ok(doc_rows + chunk_rows)
+    }
+
     pub fn list_unembedded_records(
         &self,
         limit: usize,

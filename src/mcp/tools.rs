@@ -56,6 +56,52 @@ pub(crate) fn tool_definitions() -> Value {
                     },
                     "required": ["pattern"]
                 }
+            },
+            {
+                "name": "memory_ingest",
+                "description": "Append a verbatim raw event to Eling's immutable L0 ledger (zero-LLM write). Use to persist important conversation turns or facts from any MCP harness.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "description": "Verbatim event text to store" },
+                        "scope_uri": { "type": "string", "description": "Optional Scope URI (defaults to server scope)" },
+                        "author": { "type": "string", "description": "Event author: user, assistant, or tool (default user)" },
+                        "session_id": { "type": "string", "description": "Optional session or conversation ID" },
+                        "occurred_at": { "type": "string", "description": "Optional ISO-8601 timestamp" },
+                        "verified": { "type": "boolean", "description": "Mark event as user_confirmed (default false)" }
+                    },
+                    "required": ["text"]
+                }
+            },
+            {
+                "name": "memory_remember",
+                "description": "Store an active user-confirmed standing rule, preference, or semantic fact with automatic supersede linking and AGENTS.md sync.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "content": { "type": "string", "description": "Concise standalone rule, preference, or fact" },
+                        "item_type": {
+                            "type": "string",
+                            "enum": ["standing_rule", "preference", "semantic_fact"],
+                            "description": "Item category (default standing_rule)"
+                        },
+                        "scope_uri": { "type": "string", "description": "Optional Scope URI" },
+                        "session_id": { "type": "string", "description": "Optional session or conversation ID" }
+                    },
+                    "required": ["content"]
+                }
+            },
+            {
+                "name": "memory_sleep",
+                "description": "Run one-shot off-path sleep consolidation (date anchoring, failure clustering, note folding, decay, vector backfill, and AGENTS.md sync).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scope_uri": { "type": "string", "description": "Optional default Scope URI for consolidation" },
+                        "batch_limit": { "type": "integer", "description": "Maximum unconsolidated events to process (1-500, default 100)" },
+                        "reembed": { "type": "boolean", "description": "Clear existing vectors and backfill all records with the active embedding model/dims (default false)" }
+                    }
+                }
             }
         ]
     })

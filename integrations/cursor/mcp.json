@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "eling": {
+      "command": "eling",
+      "args": ["mcp"]
+    }
+  }
+}

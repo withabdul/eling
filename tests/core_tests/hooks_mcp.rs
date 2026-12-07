@@ -7,9 +7,9 @@ use eling::core::domain::{
 };
 use eling::core::error::Result;
 use eling::hooks::{
-    handle_post_tool_use, handle_pre_invocation, handle_stop, sanitize_transcript_content,
-    CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput, StopHookInput,
-    ToolCallPayload,
+    dispatch_hook, handle_post_tool_use, handle_pre_invocation, handle_stop,
+    sanitize_transcript_content, CommonHookInput, HookContext, HookDispatch, HookEventKind,
+    HookHarness, PostToolUseInput, PreInvocationInput, StopHookInput, ToolCallPayload,
 };
 use eling::http::embedder::NoopEmbedder;
 use eling::mcp::McpServer;
@@ -124,7 +124,9 @@ fn hooks_handle_pre_invocation_stop_transcript_cursor_and_post_tool_use() -> Res
 }
 
 #[test]
-fn mcp_stdio_protocol_serves_initialize_list_and_four_tools() -> Result<()> {
+fn mcp_stdio_protocol_serves_initialize_list_and_seven_tools() -> Result<()> {
+    let dir = tempdir()?;
+    let rules_path = dir.path().join("AGENTS.md");
     let store = MemoryStore::open_in_memory()?;
     let scope = ScopeUri::default_personal("eling");
     store.append_event(NewEvent {
@@ -137,15 +139,18 @@ fn mcp_stdio_protocol_serves_initialize_list_and_four_tools() -> Result<()> {
         idempotency_key: None,
     })?;
 
-    let server = McpServer::new(&store, &NoopEmbedder, scope, None);
+    let server = McpServer::new(&store, &NoopEmbedder, scope, Some(rules_path.as_path()));
     let requests = [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"PLUGIN_DATA"}}}),
-        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_timeline","arguments":{"limit":5}}}),
-        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"memory_grep","arguments":{"pattern":"SQLite*PLUGIN_DATA"}}}),
-        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"memory_forget","arguments":{"query":"PLUGIN_DATA"}}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_ingest","arguments":{"text":"Multi-harness clients write verbatim events through MCP","verified":true}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_remember","arguments":{"content":"Use bun instead of npm","item_type":"standing_rule"}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"memory_sleep","arguments":{"batch_limit":50}}}),
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"PLUGIN_DATA"}}}),
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"memory_timeline","arguments":{"limit":5}}}),
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"memory_grep","arguments":{"pattern":"SQLite*PLUGIN_DATA"}}}),
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"memory_forget","arguments":{"query":"PLUGIN_DATA"}}}),
     ];
     let mut input_str = String::new();
     for req in requests {
@@ -162,28 +167,145 @@ fn mcp_stdio_protocol_serves_initialize_list_and_four_tools() -> Result<()> {
         .map(|l| serde_json::from_str(l).expect("valid json response"))
         .collect();
 
-    assert_eq!(responses.len(), 6);
+    assert_eq!(responses.len(), 9);
     assert_eq!(responses[0]["result"]["serverInfo"]["name"], "eling");
     assert_eq!(
         responses[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(4)
+        Some(7)
     );
+    assert_eq!(responses[2]["result"]["isError"], false);
     assert!(responses[2]["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("")
-        .contains("PLUGIN_DATA"));
+        .contains("Multi-harness clients"));
     assert!(responses[3]["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("")
-        .contains("MEMORY TIMELINE"));
+        .contains("Stored standing_rule"));
+    assert!(std::fs::read_to_string(&rules_path)?.contains("Use bun instead of npm"));
     assert!(responses[4]["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("")
-        .contains("MEMORY GREP MATCHES"));
+        .contains("\"acquired_lease\":true"));
     assert!(responses[5]["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or("")
+        .contains("PLUGIN_DATA"));
+    assert!(responses[6]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("MEMORY TIMELINE"));
+    assert!(responses[7]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("MEMORY GREP MATCHES"));
+    assert!(responses[8]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
         .contains("deleted_events=1"));
+    Ok(())
+}
+
+#[test]
+fn multi_harness_hook_adapters_support_codex_and_cursor() -> Result<()> {
+    let dir = tempdir()?;
+    let db_path = dir.path().join("memory.db");
+    let rules_path = dir.path().join("AGENTS.md");
+    let store = MemoryStore::open(&db_path)?;
+    let scope = ScopeUri::default_personal("eling");
+    store.append_event(NewEvent {
+        session_id: "s-codex".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Database uses SQLite WAL with FTS5".to_string(),
+        occurred_at: Some("2026-12-07T08:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+
+    let mut ctx = HookContext::new(db_path, Some(rules_path.clone()));
+    ctx.spawn_sleep = false;
+    let dispatch = HookDispatch {
+        store: &store,
+        embedder: &NoopEmbedder,
+        ctx: &ctx,
+        scope_override: None,
+    };
+
+    let codex_prompt = json!({
+        "session_id": "codex-1",
+        "cwd": "D:/withabdul/projects/eling",
+        "prompt": "What database does this project use?"
+    })
+    .to_string();
+    let codex_out = dispatch_hook(
+        HookHarness::Codex,
+        HookEventKind::PreInvocation,
+        &codex_prompt,
+        &dispatch,
+    )?;
+    assert_eq!(
+        codex_out["hookSpecificOutput"]["hookEventName"],
+        "UserPromptSubmit"
+    );
+    assert!(codex_out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SQLite WAL"));
+
+    let codex_tool_ok = json!({
+        "session_id": "codex-1",
+        "cwd": "D:/withabdul/projects/eling",
+        "tool_name": "Bash",
+        "tool_use_id": "call-bash-1",
+        "tool_input": { "command": "cargo clippy --all-targets" },
+        "tool_response": { "exit_code": 0 }
+    })
+    .to_string();
+    let _ = dispatch_hook(
+        HookHarness::Codex,
+        HookEventKind::PostToolUse,
+        &codex_tool_ok,
+        &dispatch,
+    )?;
+
+    let cursor_prompt = json!({
+        "conversation_id": "cursor-1",
+        "workspace_roots": ["D:/withabdul/projects/eling"],
+        "prompt": "Remember: prefer bun over npm"
+    })
+    .to_string();
+    let cursor_out = dispatch_hook(
+        HookHarness::Cursor,
+        HookEventKind::PreInvocation,
+        &cursor_prompt,
+        &dispatch,
+    )?;
+    assert_eq!(cursor_out["continue"], true);
+    assert!(std::fs::read_to_string(&rules_path)?.contains("prefer bun over npm"));
+
+    let cursor_shell_err = json!({
+        "conversation_id": "cursor-1",
+        "workspace_roots": ["D:/withabdul/projects/eling"],
+        "command": "cargo test",
+        "exit_code": 101,
+        "output": "test failed"
+    })
+    .to_string();
+    let _ = dispatch_hook(
+        HookHarness::Cursor,
+        HookEventKind::PostToolUse,
+        &cursor_shell_err,
+        &dispatch,
+    )?;
+
+    let events = store.timeline(&scope, None, None, 20)?;
+    assert!(events.iter().any(|e| e
+        .content_raw
+        .contains("Verified command succeeded: cargo clippy")));
+    assert!(events
+        .iter()
+        .any(|e| e.author_id == "tool_error" && e.content_raw.contains("exit 101")));
     Ok(())
 }
 

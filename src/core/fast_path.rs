@@ -144,6 +144,51 @@ pub fn detect_directive(user_input: &str) -> FastPathDirective {
     FastPathDirective::None
 }
 
+pub struct RememberRequest<'a> {
+    pub scope_uri: &'a ScopeUri,
+    pub session_id: &'a str,
+    pub raw_content: &'a str,
+    pub item_content: String,
+    pub item_type: ItemType,
+}
+
+pub fn store_remembered_item(
+    store: &MemoryStore,
+    req: RememberRequest<'_>,
+    rules_md_path: Option<&Path>,
+) -> Result<(MemoryItem, Option<String>)> {
+    let event = store.append_event(NewEvent {
+        session_id: req.session_id.to_string(),
+        scope_uri: req.scope_uri.clone(),
+        author_id: "user".to_string(),
+        content_raw: req.raw_content.trim().to_string(),
+        occurred_at: None,
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+    store.mark_events_consolidated(std::slice::from_ref(&event.id), &now_iso8601())?;
+
+    let superseded_id =
+        find_supersede_candidate(store, req.scope_uri, req.item_type, &req.item_content, 50)?;
+    let item = store.insert_item(NewMemoryItem {
+        item_type: req.item_type,
+        scope_uri: req.scope_uri.clone(),
+        content: req.item_content,
+        source_event_ids: vec![event.id],
+        valid_from: Some(event.occurred_at),
+        valid_to: None,
+        supersedes_id: superseded_id.clone(),
+        confidence: 1.0,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+
+    if let Some(path) = rules_md_path {
+        sync_standing_rules_file(store, None, path)?;
+    }
+
+    Ok((item, superseded_id))
+}
+
 pub fn execute_fast_path(
     store: &MemoryStore,
     scope_uri: &ScopeUri,
@@ -161,34 +206,17 @@ pub fn execute_fast_path(
             Ok(FastPathOutcome::Forgotten { target, report })
         }
         FastPathDirective::Remember { content, item_type } => {
-            let event = store.append_event(NewEvent {
-                session_id: session_id.to_string(),
-                scope_uri: scope_uri.clone(),
-                author_id: "user".to_string(),
-                content_raw: user_input.trim().to_string(),
-                occurred_at: None,
-                verification_status: VerificationStatus::UserConfirmed,
-                idempotency_key: None,
-            })?;
-            store.mark_events_consolidated(std::slice::from_ref(&event.id), &now_iso8601())?;
-
-            let superseded_id =
-                find_supersede_candidate(store, scope_uri, item_type, &content, 50)?;
-            let item = store.insert_item(NewMemoryItem {
-                item_type,
-                scope_uri: scope_uri.clone(),
-                content,
-                source_event_ids: vec![event.id],
-                valid_from: Some(event.occurred_at),
-                valid_to: None,
-                supersedes_id: superseded_id.clone(),
-                confidence: 1.0,
-                verification_status: VerificationStatus::UserConfirmed,
-            })?;
-
-            if let Some(path) = rules_md_path {
-                sync_standing_rules_file(store, None, path)?;
-            }
+            let (item, superseded_id) = store_remembered_item(
+                store,
+                RememberRequest {
+                    scope_uri,
+                    session_id,
+                    raw_content: user_input,
+                    item_content: content,
+                    item_type,
+                },
+                rules_md_path,
+            )?;
 
             Ok(FastPathOutcome::Remembered {
                 item,

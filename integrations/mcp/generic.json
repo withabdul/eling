@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "eling": {
+      "command": "eling",
+      "args": ["mcp"],
+      "env": {
+        "ELING_DB_PATH": "/path/to/eling/memory.db",
+        "ELING_RULES_PATH": "/path/to/AGENTS.md"
+      }
+    }
+  }
+}

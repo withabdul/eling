@@ -1,7 +1,7 @@
 use chrono::Duration;
 use std::collections::HashSet;
 
-use crate::core::domain::{parse_iso8601, ItemType, MemoryEvent, VerificationStatus};
+use crate::core::domain::{parse_iso8601, ItemType, MemoryEvent};
 use crate::core::error::Result;
 use crate::http::llm::{ExtractedCandidate, LlmConsolidationClient};
 
@@ -94,7 +94,10 @@ pub fn anchor_relative_dates(content: &str, occurred_at: &str) -> String {
 }
 
 fn classify_event_heuristically(event: &MemoryEvent, lower: &str) -> ItemType {
-    if event.verification_status == VerificationStatus::ToolVerified {
+    if event.author_id == "tool" && lower.starts_with("verified command succeeded:") {
+        return ItemType::EpisodicNote;
+    }
+    if event.verification_status.is_verified() && is_explicit_procedural_cue(lower) {
         return ItemType::ProceduralSkill;
     }
     if lower.contains("always ")
@@ -122,6 +125,17 @@ fn classify_event_heuristically(event: &MemoryEvent, lower: &str) -> ItemType {
         return ItemType::SemanticFact;
     }
     ItemType::EpisodicNote
+}
+
+fn is_explicit_procedural_cue(lower: &str) -> bool {
+    lower.contains("how to ")
+        || lower.contains("workaround:")
+        || lower.contains("runbook:")
+        || lower.contains("recipe:")
+        || lower.contains("workflow:")
+        || lower.contains("fix:")
+        || lower.contains("langkah:")
+        || lower.contains("cara ")
 }
 
 fn extract_simple_entities(content: &str) -> Vec<(String, String)> {
