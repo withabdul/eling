@@ -146,8 +146,15 @@ fn gemini_decision_adapter_sends_v1beta_schema_and_parses_all_primitives() -> Re
     assert!(raw_req
         .to_lowercase()
         .contains("x-goog-api-key: test-gemini-key"));
-    assert!(raw_req.contains("\"model\":\"gemini-decision-1\""));
-    assert!(raw_req.contains("\"criteria\""));
+    let body_str = raw_req
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b)
+        .expect("request body present");
+    let body_json: serde_json::Value = serde_json::from_str(body_str)?;
+    assert_eq!(body_json["model"], "gemini-decision-1");
+    assert_eq!(body_json["input"], "We migrated storage to SQLite WAL");
+    assert!(body_json["questions"]["item_type"]["criteria"].is_object());
+    assert!(body_json["questions"]["salience"]["criteria"].is_array());
     assert!(!resp.fallback_used);
     assert_eq!(
         resp.get("admit").and_then(|a| a.as_noul()),
@@ -199,7 +206,13 @@ fn jev_decision_adapter_sends_bearer_state_schema_and_decodes_decisions() -> Res
     assert!(raw_req
         .to_lowercase()
         .contains("authorization: bearer test-jev-token"));
-    assert!(raw_req.contains("\"state\":"));
+    let body_str = raw_req
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b)
+        .expect("request body present");
+    let body_json: serde_json::Value = serde_json::from_str(body_str)?;
+    assert_eq!(body_json["model"], "jev-latest");
+    assert_eq!(body_json["state"], "Always use bun instead of npm");
     assert!(!resp.fallback_used);
     assert_eq!(
         resp.get("item_type").and_then(|a| a.as_choice()),
@@ -221,7 +234,13 @@ fn generic_http_adapter_decodes_answers_and_fails_open_on_server_error() -> Resu
         DecisionRequest::new("We switched CI to sharded runners").with_noul("admit", "Admit?");
     let resp = client.evaluate(&req)?;
     let raw_req = handle.join().expect("mock server thread");
-    assert!(raw_req.contains("\"context\":"));
+    let body_str = raw_req
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b)
+        .expect("request body present");
+    let body_json: serde_json::Value = serde_json::from_str(body_str)?;
+    assert_eq!(body_json["model"], "local-sys1");
+    assert_eq!(body_json["context"], "We switched CI to sharded runners");
     assert!(!resp.fallback_used);
     assert_eq!(
         resp.get("admit").and_then(|a| a.as_noul()),
