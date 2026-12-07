@@ -1,6 +1,9 @@
 pub mod process;
 pub mod transcript;
 
+#[cfg(test)]
+mod tests;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -396,29 +399,4 @@ fn format_tool_receipt(tool_name: &str, args: Option<&Value>) -> Option<String> 
         return None;
     }
     Some(format!("Verified command succeeded: {cmd}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_start_returns_empty_object_without_spawning_when_disabled() -> Result<()> {
-        let store = MemoryStore::open_in_memory()?;
-        store.append_event(NewEvent {
-            session_id: "s1".to_string(),
-            scope_uri: ScopeUri::default_personal("eling"),
-            author_id: "user".to_string(),
-            content_raw: "Pending unconsolidated memory event".to_string(),
-            occurred_at: None,
-            verification_status: VerificationStatus::Unverified,
-            idempotency_key: None,
-        })?;
-
-        let mut ctx = HookContext::new(PathBuf::from("unused.db"), None);
-        ctx.spawn_sleep = false;
-        let out = handle_session_start(&store, &CommonHookInput::default(), &ctx)?;
-        assert_eq!(out, serde_json::json!({}));
-        Ok(())
-    }
 }

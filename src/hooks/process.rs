@@ -86,15 +86,3 @@ pub fn system_pid_alive(pid: u32) -> bool {
 pub fn system_pid_alive(pid: u32) -> bool {
     pid != 0
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn system_pid_alive_detects_current_and_absent_pids() {
-        assert!(!system_pid_alive(0));
-        assert!(system_pid_alive(std::process::id()));
-        assert!(!system_pid_alive(999_999_999));
-    }
-}

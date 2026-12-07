@@ -1,0 +1,176 @@
+use crate::core::domain::{ItemType, MemoryEvent, ScopeUri, VerificationStatus};
+use crate::core::error::Result;
+
+use super::embedder::{Embedder, OllamaEmbedder, OpenAiEmbedder};
+use super::llm::{GeminiLlm, LlmConsolidationClient, OpenAiCompatibleLlm};
+use super::test_support::spawn_mock_http_server;
+
+#[test]
+fn ollama_embedder_formats_gemma_prefix_and_truncates_dims() -> Result<()> {
+    let (base_url, handle) =
+        spawn_mock_http_server("200 OK", r#"{"embeddings":[[3.0,4.0,99.0]]}"#.to_string());
+    let embedder = OllamaEmbedder::new(
+        base_url,
+        "embeddinggemma-2".to_string(),
+        Some(2),
+        2_000,
+        false,
+    );
+
+    let vector = embedder
+        .embed_query("sqlite wal")?
+        .expect("embedding returned");
+    assert_eq!(vector.len(), 2);
+    assert!((vector[0] - 0.6).abs() < 1e-5);
+    assert!((vector[1] - 0.8).abs() < 1e-5);
+
+    let raw_req = handle.join().expect("server thread joined");
+    assert!(raw_req.contains("POST /api/embed"));
+    assert!(raw_req.contains("task: search result | query: sqlite wal"));
+    Ok(())
+}
+
+#[test]
+fn openai_embedder_sends_bearer_token_and_pads_missing_vectors() -> Result<()> {
+    let (base_url, handle) = spawn_mock_http_server(
+        "200 OK",
+        r#"{"data":[{"embedding":[0.0,5.0]}]}"#.to_string(),
+    );
+    let embedder = OpenAiEmbedder::new(
+        base_url,
+        "text-embedding-3-small".to_string(),
+        Some("secret-key".to_string()),
+        None,
+        2_000,
+        false,
+    );
+
+    let docs = vec!["doc one".to_string(), "doc two".to_string()];
+    let vectors = embedder.embed_documents(&docs)?;
+    assert_eq!(vectors.len(), 2);
+    assert!(vectors[0].is_some());
+    assert!(vectors[1].is_none());
+
+    let raw_req = handle.join().expect("server thread joined");
+    assert!(raw_req.contains("POST /embeddings"));
+    assert!(
+        raw_req.contains("Authorization: Bearer secret-key")
+            || raw_req.contains("authorization: Bearer secret-key")
+    );
+    Ok(())
+}
+
+#[test]
+fn embedder_respects_fail_open_and_fail_closed() -> Result<()> {
+    let (base_url_open, h_open) = spawn_mock_http_server(
+        "500 Internal Server Error",
+        r#"{"error":"boom"}"#.to_string(),
+    );
+    let fail_open = OllamaEmbedder::new(
+        base_url_open,
+        "embeddinggemma-2".to_string(),
+        None,
+        1_000,
+        true,
+    );
+    assert!(fail_open.embed_query("hello")?.is_none());
+    let _ = h_open.join();
+
+    let (base_url_closed, h_closed) = spawn_mock_http_server(
+        "500 Internal Server Error",
+        r#"{"error":"boom"}"#.to_string(),
+    );
+    let fail_closed = OllamaEmbedder::new(
+        base_url_closed,
+        "embeddinggemma-2".to_string(),
+        None,
+        1_000,
+        false,
+    );
+    assert!(fail_closed.embed_query("hello").is_err());
+    let _ = h_closed.join();
+    Ok(())
+}
+
+fn sample_event() -> MemoryEvent {
+    MemoryEvent {
+        id: "evt_1".to_string(),
+        seq_no: 1,
+        session_id: "s1".to_string(),
+        scope_uri: ScopeUri::default_personal("eling"),
+        author_id: "user".to_string(),
+        content_raw: "We switched to Rust for the local SQLite memory engine".to_string(),
+        occurred_at: "2026-12-06T08:00:00Z".to_string(),
+        ingested_at: "2026-12-06T08:00:00Z".to_string(),
+        sha256: "abc".to_string(),
+        verification_status: VerificationStatus::UserConfirmed,
+        consolidated_at: None,
+        token_estimate: 14,
+    }
+}
+
+#[test]
+fn openai_llm_parses_structured_candidates() -> Result<()> {
+    let candidate_json = r#"[{"item_type":"semantic_fact","content":"Uses Rust SQLite engine","source_event_ids":["evt_1"],"valid_from":"2026-12-06T08:00:00Z","supersedes_hint":null,"confidence":0.95,"entities":[["Rust","entity"]]}]"#;
+    let body = serde_json::json!({
+        "choices": [{ "message": { "content": candidate_json } }]
+    })
+    .to_string();
+    let (base_url, handle) = spawn_mock_http_server("200 OK", body);
+
+    let llm = OpenAiCompatibleLlm::new(
+        base_url,
+        "gpt-4o-mini".to_string(),
+        "test-key".to_string(),
+        2_000,
+    );
+    let items = llm.extract_items(&[sample_event()])?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].content, "Uses Rust SQLite engine");
+    assert_eq!(items[0].item_type, ItemType::SemanticFact);
+
+    let raw_req = handle.join().expect("server thread joined");
+    assert!(raw_req.contains("POST /chat/completions"));
+    Ok(())
+}
+
+#[test]
+fn gemini_llm_parses_structured_candidates() -> Result<()> {
+    let candidate_json = r#"[{"item_type":"standing_rule","content":"Always run clippy","source_event_ids":["evt_1"],"valid_from":"2026-12-06T08:00:00Z","supersedes_hint":null,"confidence":0.9,"entities":[]}]"#;
+    let body = serde_json::json!({
+        "candidates": [{ "content": { "parts": [{ "text": candidate_json }] } }]
+    })
+    .to_string();
+    let (base_url, handle) = spawn_mock_http_server("200 OK", body);
+
+    let llm = GeminiLlm::new(
+        base_url,
+        "gemini-2.5-flash-lite".to_string(),
+        "gem-key".to_string(),
+        2_000,
+    );
+    let items = llm.extract_items(&[sample_event()])?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].item_type, ItemType::StandingRule);
+
+    let raw_req = handle.join().expect("server thread joined");
+    assert!(raw_req.contains("/models/gemini-2.5-flash-lite:generateContent?key=gem-key"));
+    Ok(())
+}
+
+#[test]
+fn llm_falls_back_to_heuristic_on_http_error() -> Result<()> {
+    let (base_url, handle) =
+        spawn_mock_http_server("503 Service Unavailable", r#"{"error":"busy"}"#.to_string());
+    let llm = OpenAiCompatibleLlm::new(
+        base_url,
+        "gpt-4o-mini".to_string(),
+        "test-key".to_string(),
+        2_000,
+    );
+    let items = llm.extract_items(&[sample_event()])?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].item_type, ItemType::SemanticFact);
+    let _ = handle.join();
+    Ok(())
+}

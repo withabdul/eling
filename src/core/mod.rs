@@ -3,3 +3,6 @@ pub mod domain;
 pub mod error;
 pub mod fast_path;
 pub mod similarity;
+
+#[cfg(test)]
+mod tests;
