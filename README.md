@@ -108,7 +108,7 @@ flowchart TD
 ~/.gemini/config/plugins/eling/
 ```
 
-The plugin automatically wires lifecycle hooks (`SessionStart`, `PreInvocation`, `Stop`, `PostToolUse`), MCP (`eling mcp`), and `rules/AGENTS.md` using the single centralized `eling` binary.
+The plugin automatically wires lifecycle hooks (`SessionStart`, `PreInvocation`, `Stop`, `PostToolUse`), the `eling` CLI skill (`skills/eling/SKILL.md`), and `rules/AGENTS.md` using the single centralized `eling` binary. (`eling mcp` is deprecated and no longer bundled by default.)
 
 #### Multi-Harness Standalone (`Codex CLI`, `Cursor`, `OpenCode`, Any MCP Client)
 
@@ -116,10 +116,10 @@ Download `eling-cli-<target>.zip` (or `.tar.gz`), extract into `~/.eling/` (bina
 
 | Harness | Config Templates | Hook Adapter / Integration |
 |---|---|---|
-| **Codex CLI** | `integrations/codex/hooks.json`, `integrations/codex/config.mcp.toml` | `eling hook --harness codex <event>` + MCP + `AGENTS.md` |
-| **Cursor** | `integrations/cursor/hooks.json`, `integrations/cursor/mcp.json` | `eling hook --harness cursor <event>` + MCP |
-| **OpenCode** | `integrations/opencode/opencode.json`, `integrations/opencode/eling-plugin.ts` | Native MCP + thin Bun plugin + `AGENTS.md` |
-| **Any MCP Client** | `integrations/mcp/generic.json` | Full read/write/review/sleep via 8 stdio MCP tools (`eling mcp`) |
+| **Codex CLI** | `integrations/codex/hooks.json`, `skills/eling/SKILL.md` | `eling hook --harness codex <event>` + CLI skill + `AGENTS.md` (legacy MCP deprecated) |
+| **Cursor** | `integrations/cursor/hooks.json`, `skills/eling/SKILL.md` | `eling hook --harness cursor <event>` + CLI skill (legacy MCP deprecated) |
+| **OpenCode** | `integrations/opencode/eling-plugin.ts`, `skills/eling/SKILL.md` | Thin Bun lifecycle plugin + CLI skill + `AGENTS.md` (legacy MCP deprecated) |
+| **Any MCP Client *(Deprecated)*** | `integrations/mcp/generic.json` | Legacy stdio MCP fallback (`eling mcp`) for clients without shell access |
 
 ### 2. Use Directly via CLI
 
@@ -127,8 +127,16 @@ Download `eling-cli-<target>.zip` (or `.tar.gz`), extract into `~/.eling/` (bina
 # Store a verbatim event (zero-LLM write)
 eling ingest --verified "Migrated primary database to PostgreSQL"
 
+# Store an active user-confirmed standing rule, preference, or fact (syncs AGENTS.md)
+eling remember --item-type standing_rule "Always use bun runtime"
+eling remember --item-type semantic_fact "Primary database is PostgreSQL"
+
 # Hybrid recall (FTS5 + Vector + Entity Graph + SQE + Recent Turns)
 eling recall "primary database"
+eling recall --all-projects "primary database"
+
+# Check database health, counts, scopes, and active providers
+eling status --json
 
 # Point-in-time historical recall (time-travel)
 eling recall --as-of 2026-06-01T00:00:00Z "primary database"
@@ -188,7 +196,9 @@ You do not need CLI commands during normal coding sessions. Start a message with
 
 This section provides exact interfaces, invariants, and schemas for AI agents operating or modifying `eling`.
 
-### MCP Server Tools (`eling mcp`, JSON-RPC 2.0 over stdio)
+### MCP Server Tools (`eling mcp` — Deprecated, JSON-RPC 2.0 over stdio)
+
+> **Deprecated:** Prefer the `eling` CLI + lifecycle hooks + bundled `eling` skill (`plugin/skills/eling/SKILL.md`). `eling mcp` remains available as a legacy fallback for non-shell clients.
 
 | Tool | Purpose | Required Args | Optional Args |
 |---|---|---|---|

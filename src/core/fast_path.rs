@@ -1,4 +1,5 @@
 use chrono::Utc;
+use serde::Serialize;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -38,7 +39,7 @@ pub enum FastPathOutcome {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct RememberOutcome {
     pub item: MemoryItem,
     pub superseded_id: Option<String>,

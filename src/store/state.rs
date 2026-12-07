@@ -1,10 +1,24 @@
 use chrono::{Duration, Utc};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, params_from_iter, OptionalExtension};
+use serde::Serialize;
 use std::collections::HashSet;
 
-use crate::core::domain::{now_iso8601, parse_iso8601};
+use crate::core::domain::{now_iso8601, parse_iso8601, ScopeUri};
 use crate::core::error::Result;
-use crate::store::MemoryStore;
+use crate::store::{build_scopes_clause, MemoryStore};
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct StoreStats {
+    pub events_total: usize,
+    pub events_unconsolidated: usize,
+    pub unconsolidated_tokens: usize,
+    pub items_active: usize,
+    pub items_unverified: usize,
+    pub items_contested: usize,
+    pub items_standing_rules: usize,
+    pub vectors_total: usize,
+    pub scopes_total: usize,
+}
 
 impl MemoryStore {
     pub fn record_injected_ids(&self, conversation_id: &str, record_ids: &[String]) -> Result<()> {
@@ -120,5 +134,129 @@ impl MemoryStore {
             params![lease_key, owner_pid as i64],
         )?;
         Ok(())
+    }
+
+    pub fn store_stats(&self, scopes: Option<&[ScopeUri]>) -> Result<StoreStats> {
+        match scopes {
+            None => {
+                let (events_total, events_unconsolidated, unconsolidated_tokens): (i64, i64, i64) =
+                    self.conn.query_row(
+                        "SELECT
+                            COUNT(*),
+                            COALESCE(SUM(CASE WHEN consolidated_at IS NULL THEN 1 ELSE 0 END), 0),
+                            COALESCE(SUM(CASE WHEN consolidated_at IS NULL THEN token_estimate ELSE 0 END), 0)
+                         FROM memory_events",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )?;
+                let (items_active, items_unverified, items_contested, items_standing_rules): (
+                    i64,
+                    i64,
+                    i64,
+                    i64,
+                ) = self.conn.query_row(
+                    "SELECT
+                        COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN status = 'active' AND verification_status = 'unverified' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN status = 'contested' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN status = 'active' AND item_type IN ('standing_rule', 'preference') THEN 1 ELSE 0 END), 0)
+                     FROM memory_items",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?;
+                let vectors_total: i64 =
+                    self.conn
+                        .query_row("SELECT COUNT(*) FROM memory_vectors", [], |row| row.get(0))?;
+                let scopes_total: i64 = self.conn.query_row(
+                    "SELECT COUNT(DISTINCT scope_uri) FROM (
+                        SELECT scope_uri FROM memory_events
+                        UNION
+                        SELECT scope_uri FROM memory_items
+                    )",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok(StoreStats {
+                    events_total: events_total.max(0) as usize,
+                    events_unconsolidated: events_unconsolidated.max(0) as usize,
+                    unconsolidated_tokens: unconsolidated_tokens.max(0) as usize,
+                    items_active: items_active.max(0) as usize,
+                    items_unverified: items_unverified.max(0) as usize,
+                    items_contested: items_contested.max(0) as usize,
+                    items_standing_rules: items_standing_rules.max(0) as usize,
+                    vectors_total: vectors_total.max(0) as usize,
+                    scopes_total: scopes_total.max(0) as usize,
+                })
+            }
+            Some(scope_list) => {
+                if scope_list.is_empty() {
+                    return Ok(StoreStats::default());
+                }
+                let (clause, vals) = build_scopes_clause(scope_list, 1);
+                let events_sql = format!(
+                    "SELECT
+                        COUNT(*),
+                        COALESCE(SUM(CASE WHEN consolidated_at IS NULL THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN consolidated_at IS NULL THEN token_estimate ELSE 0 END), 0)
+                     FROM memory_events
+                     WHERE {clause}"
+                );
+                let (events_total, events_unconsolidated, unconsolidated_tokens): (i64, i64, i64) =
+                    self.conn
+                        .query_row(&events_sql, params_from_iter(vals.iter()), |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                        })?;
+
+                let items_sql = format!(
+                    "SELECT
+                        COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN status = 'active' AND verification_status = 'unverified' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN status = 'contested' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN status = 'active' AND item_type IN ('standing_rule', 'preference') THEN 1 ELSE 0 END), 0)
+                     FROM memory_items
+                     WHERE {clause}"
+                );
+                let (items_active, items_unverified, items_contested, items_standing_rules): (
+                    i64,
+                    i64,
+                    i64,
+                    i64,
+                ) = self
+                    .conn
+                    .query_row(&items_sql, params_from_iter(vals.iter()), |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?;
+
+                let vectors_sql = format!("SELECT COUNT(*) FROM memory_vectors WHERE {clause}");
+                let vectors_total: i64 =
+                    self.conn
+                        .query_row(&vectors_sql, params_from_iter(vals.iter()), |row| {
+                            row.get(0)
+                        })?;
+
+                let scopes_sql = format!(
+                    "SELECT COUNT(DISTINCT scope_uri) FROM (
+                        SELECT scope_uri FROM memory_events WHERE {clause}
+                        UNION
+                        SELECT scope_uri FROM memory_items WHERE {clause}
+                    )"
+                );
+                let scopes_total: i64 =
+                    self.conn
+                        .query_row(&scopes_sql, params_from_iter(vals.iter()), |row| row.get(0))?;
+
+                Ok(StoreStats {
+                    events_total: events_total.max(0) as usize,
+                    events_unconsolidated: events_unconsolidated.max(0) as usize,
+                    unconsolidated_tokens: unconsolidated_tokens.max(0) as usize,
+                    items_active: items_active.max(0) as usize,
+                    items_unverified: items_unverified.max(0) as usize,
+                    items_contested: items_contested.max(0) as usize,
+                    items_standing_rules: items_standing_rules.max(0) as usize,
+                    vectors_total: vectors_total.max(0) as usize,
+                    scopes_total: scopes_total.max(0) as usize,
+                })
+            }
+        }
     }
 }

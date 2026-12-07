@@ -27,6 +27,7 @@ pub use search::{
     build_phrase_fts_query, build_safe_fts_query, extract_quoted_spans, is_retrieval_stopword,
     ChunkVectorEntry, ScopedVectorIndex,
 };
+pub use state::StoreStats;
 
 pub(crate) const EVENT_SELECT_COLS: &str = "seq_no, id, session_id, scope_uri, author_id, actor_role, content_raw, occurred_at, ingested_at, sha256, verification_status, consolidated_at, token_estimate";
 

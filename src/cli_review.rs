@@ -39,6 +39,10 @@ pub enum ReviewCommands {
         author_filter: Option<String>,
         #[arg(long)]
         no_merge: bool,
+        #[arg(long)]
+        all_projects: bool,
+        #[arg(long = "read-scope")]
+        read_scopes: Vec<String>,
         #[arg(long, default_value_t = 25)]
         limit: usize,
         #[arg(long)]
@@ -99,14 +103,13 @@ pub fn handle_review_command(
             item_type,
             author_filter,
             no_merge,
+            all_projects,
+            read_scopes,
             limit,
             json,
         } => {
-            let scopes = if no_merge {
-                vec![resolved.write_scope.clone()]
-            } else {
-                resolved.read_scopes.clone()
-            };
+            let scopes =
+                crate::resolve_read_scopes(resolved, no_merge, all_projects, &read_scopes)?;
             let parsed_type = parse_optional_item_type(item_type.as_deref())?;
             let items = store.list_review_items_multi(
                 &scopes,

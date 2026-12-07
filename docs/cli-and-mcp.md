@@ -1,12 +1,12 @@
 # CLI & MCP Reference
 
-Eling exposes the same centralized memory engine through two interfaces: the `eling` CLI (`src/main.rs`, `src/cli_review.rs`) and a stdio JSON-RPC 2.0 MCP server (`eling mcp`, `src/mcp/`).
+Eling exposes its centralized memory engine primarily through the `eling` CLI (`src/main.rs`, `src/cli_review.rs`), paired with lifecycle hooks (`eling hook`) and the bundled `eling` skill (`plugin/skills/eling/SKILL.md`). A legacy stdio JSON-RPC 2.0 MCP server (`eling mcp`, `src/mcp/`) remains available as a **deprecated** fallback for non-shell clients.
 
 ---
 
 ## 1. CLI Global Options
 
-These flags apply before any subcommand and override environment variables and config files:
+These global flags work **before or after** any subcommand and override environment variables and config files:
 
 | Flag | Environment Variable | Default | Description |
 |---|---|---|---|
@@ -25,16 +25,33 @@ These flags apply before any subcommand and override environment variables and c
 Append a verbatim raw event to the `L0` ledger (`zero-LLM` write). Prints the stored `MemoryEvent` JSON.
 
 ```bash
-eling ingest [OPTIONS] <TEXT>
+eling ingest [OPTIONS] [<TEXT> | -]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
-| `--author <ID>` | Resolved author | Override event `author_id` |
+| `--author <ID>` | Resolved author | Override event `author_id` (global flag) |
 | `--role <ROLE>` | Inferred from author | Actor role: `user`, `assistant`, `tool`, `tool_error`, `system` |
 | `--session <ID>` | `cli-session` | Session or conversation identifier |
 | `--occurred-at <ISO-8601>` | Current UTC time | Explicit event timestamp |
 | `--verified` | `false` | Marks event as `user_confirmed` instead of `unverified` |
+| `--stdin` | `false` | Read verbatim text from `stdin` (or pass `-` as `<TEXT>`) |
+
+### `eling remember`
+
+Store an active `user_confirmed` curated `L1` item (`standing_rule`, `preference`, or `semantic_fact`) immediately with Deterministic CRT conflict handling and atomic `AGENTS.md` sync.
+
+```bash
+eling remember [OPTIONS] [<CONTENT> | -]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--item-type <TYPE>` | `standing_rule` | Item type: `standing_rule`, `preference`, or `semantic_fact` |
+| `--author <ID>` | Resolved author | Override provenance `author_id` (global flag) |
+| `--session <ID>` | `cli-session` | Session or conversation identifier |
+| `--stdin` | `false` | Read content from `stdin` (or pass `-` as `<CONTENT>`) |
+| `--json` | `false` | Print structured `RememberOutcome` JSON (`item`, `superseded_id`, `contested_with_id`, `kept_existing`) |
 
 ### `eling recall`
 
@@ -48,6 +65,8 @@ eling recall [OPTIONS] <QUERY>
 |---|---|---|
 | `--author-filter <ID>` | *(none)* | Restrict results to one author |
 | `--no-merge` | `false` | Search only `write_scope` instead of all `read_scopes` |
+| `--all-projects` | `false` | Widen read scopes to `space:<space>/proj:*` across all projects in active space(s) |
+| `--read-scope <URI\|SPACE>` | *(none)* | Repeatable Scope URI or space name to Read-Merge explicitly |
 | `--as-of <ISO-8601>` | *(none)* | Point-in-time historical recall (time-travel) |
 | `--limit <N>` | `10` | Maximum number of ranked results |
 | `--recent <N>` | `3` | Number of recent raw turns to include |
@@ -64,6 +83,8 @@ eling grep [OPTIONS] <PATTERN>
 | Flag | Default | Description |
 |---|---|---|
 | `--no-merge` | `false` | Search only `write_scope` |
+| `--all-projects` | `false` | Search across all projects (`space:<space>/proj:*`) in active space(s) |
+| `--read-scope <URI\|SPACE>` | *(none)* | Repeatable Scope URI or space name to Read-Merge explicitly |
 | `--case-sensitive` | `false` | Enable case-sensitive matching |
 | `--limit <N>` | `20` | Maximum matches to return |
 | `--json` | `false` | Print matching `MemoryEvent[]` JSON |
@@ -88,9 +109,19 @@ eling timeline [OPTIONS]
 |---|---|---|
 | `--author-filter <ID>` | *(none)* | Filter events by `author_id` |
 | `--no-merge` | `false` | Restrict to `write_scope` |
+| `--all-projects` | `false` | Inspect across all projects (`space:<space>/proj:*`) in active space(s) |
+| `--read-scope <URI\|SPACE>` | *(none)* | Repeatable Scope URI or space name to Read-Merge explicitly |
 | `--since <ISO-8601>` | *(none)* | Inclusive lower timestamp bound |
 | `--until <ISO-8601>` | *(none)* | Inclusive upper timestamp bound |
 | `--limit <N>` | `25` | Maximum events to return |
+
+### `eling status`
+
+Inspect database path and size, `AGENTS.md` presence, active scope/author context, configured embed/LLM/decision providers, and event/item/vector counts for both active scopes and the entire database.
+
+```bash
+eling status [--no-merge] [--all-projects] [--read-scope <URI|SPACE> ...] [--json]
+```
 
 ### `eling sleep`
 
@@ -113,7 +144,7 @@ eling sleep [OPTIONS]
 Manual curation workflow for unverified and contested items.
 
 ```bash
-eling review list [--status review|unverified|contested|active|all] [--item-type <TYPE>] [--author-filter <ID>] [--no-merge] [--limit 25] [--json]
+eling review list [--status review|unverified|contested|active|all] [--item-type <TYPE>] [--author-filter <ID>] [--no-merge] [--all-projects] [--read-scope <URI|SPACE> ...] [--limit 25] [--json]
 eling review inspect <ID> [--json]
 eling review approve <ID> [--content <TEXT>] [--item-type <TYPE>] [--json]
 eling review edit <ID> [--content <TEXT>] [--item-type <TYPE>] [--verified true|false] [--json]
@@ -155,7 +186,7 @@ eling space init <NAME> [--project <SLUG>] [--read-space <SPACE> ...] [--author 
 
 ```bash
 eling trust [--limit 50]
-eling conflicts [--no-merge] [--limit 25]
+eling conflicts [--no-merge] [--all-projects] [--read-scope <URI|SPACE> ...] [--limit 25]
 ```
 
 ### `eling hook`
@@ -166,9 +197,11 @@ Lifecycle hook entry point invoked by coding-agent harnesses (reads JSON payload
 eling hook [--harness antigravity|codex|cursor] <session-start|pre-invocation|stop|post-tool-use>
 ```
 
-### `eling mcp`
+### `eling mcp` *(Deprecated)*
 
-Start the stdio JSON-RPC 2.0 MCP server:
+> **Deprecated:** `eling mcp` emits a deprecation warning on `stderr` and is no longer bundled in the default Antigravity plugin. Prefer the `eling` CLI together with lifecycle hooks and the bundled `eling` skill (`plugin/skills/eling/SKILL.md`).
+
+Start the legacy stdio JSON-RPC 2.0 MCP server:
 
 ```bash
 eling mcp
@@ -176,13 +209,13 @@ eling mcp
 
 ---
 
-## 3. MCP Server Reference (`eling mcp`)
+## 3. MCP Server Reference (`eling mcp` — Deprecated)
 
 `eling mcp` serves newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` implementing MCP protocol version `2025-03-26` (`src/mcp/mod.rs`).
 
 ### Supported JSON-RPC Methods
 
-- `initialize` → returns `protocolVersion: "2025-03-26"`, `capabilities: { "tools": {} }`, `serverInfo: { "name": "eling", "version": "0.5.0" }`.
+- `initialize` → returns `protocolVersion: "2025-03-26"`, `capabilities: { "tools": {} }`, `serverInfo: { "name": "eling", "version": "0.5.1" }`.
 - `ping` → returns `{}`.
 - `tools/list` → returns all 8 tool definitions.
 - `tools/call` → executes a tool and returns `{ "content": [{ "type": "text", "text": "..." }], "isError": false|true }`.

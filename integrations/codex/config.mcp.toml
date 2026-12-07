@@ -1,3 +1,4 @@
+# Deprecated: prefer `eling` CLI + `hooks.json` + `skills/eling/SKILL.md`.
 [mcp_servers.eling]
 command = "eling"
 args = ["mcp"]

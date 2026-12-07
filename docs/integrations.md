@@ -6,13 +6,15 @@ Eling works across multiple AI coding agents from a single centralized binary (`
 
 ## 1. Integration Matrix
 
-| Harness | Automatic Lifecycle Hooks | MCP Tools (8) | Static `AGENTS.md` | Adapter / Files |
-|---|---|---|---|---|
-| **Antigravity** | `SessionStart`, `PreInvocation`, `Stop`, `PostToolUse` | Yes (`eling mcp`) | Yes (`$PLUGIN_ROOT/rules/AGENTS.md`) | `plugin/` (default `--harness antigravity`) |
-| **Codex CLI** | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` | Yes (`eling mcp`) | Yes (`~/.eling/AGENTS.md`) | `integrations/codex/hooks.json`, `integrations/codex/config.mcp.toml` |
-| **Cursor** | `beforeSubmitPrompt`, `afterShellExecution`, `stop` | Yes (`eling mcp`) | Optional | `integrations/cursor/hooks.json`, `integrations/cursor/mcp.json` |
-| **OpenCode** | `session.created`, `tool.execute.after`, `session.idle` | Yes (`eling mcp`) | Yes (`~/.eling/AGENTS.md`) | `integrations/opencode/opencode.json`, `integrations/opencode/eling-plugin.ts` |
-| **Generic MCP Client** | On-demand via MCP tools | Yes (`eling mcp`) | Optional (`ELING_RULES_PATH`) | `integrations/mcp/generic.json` |
+| Harness | Automatic Lifecycle Hooks | CLI + `eling` Skill | Static `AGENTS.md` | Legacy MCP *(Deprecated)* | Adapter / Files |
+|---|---|---|---|---|---|
+| **Antigravity** | `SessionStart`, `PreInvocation`, `Stop`, `PostToolUse` | Bundled (`plugin/skills/eling/SKILL.md`) | Yes (`$PLUGIN_ROOT/rules/AGENTS.md`) | Not bundled (`eling mcp` manual fallback) | `plugin/` (default `--harness antigravity`) |
+| **Codex CLI** | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` | Yes (`skills/eling/SKILL.md`) | Yes (`~/.eling/AGENTS.md`) | Optional (`integrations/codex/config.mcp.toml`) | `integrations/codex/hooks.json` |
+| **Cursor** | `beforeSubmitPrompt`, `afterShellExecution`, `stop` | Yes (`skills/eling/SKILL.md`) | Optional | Optional (`integrations/cursor/mcp.json`) | `integrations/cursor/hooks.json` |
+| **OpenCode** | `session.created`, `tool.execute.after`, `session.idle` | Yes (`skills/eling/SKILL.md`) | Yes (`~/.eling/AGENTS.md`) | Optional (`integrations/opencode/opencode.json`) | `integrations/opencode/eling-plugin.ts` |
+| **Generic MCP Client** | On-demand via legacy MCP tools | N/A | Optional (`ELING_RULES_PATH`) | Deprecated (`integrations/mcp/generic.json`) | `integrations/mcp/generic.json` |
+
+> **CLI-first recommendation:** For coding agents with shell access, use lifecycle hooks plus the `eling` skill (`plugin/skills/eling/SKILL.md`, also packaged in `eling-cli` under `skills/eling/SKILL.md`). The stdio MCP server (`eling mcp`) and MCP templates under `integrations/` are **deprecated** and kept only for non-shell or legacy clients.
 
 ---
 
@@ -25,20 +27,22 @@ Eling works across multiple AI coding agents from a single centralized binary (`
 ~/.gemini/config/plugins/eling/
 ├── plugin.json
 ├── hooks.json
-├── mcp_config.json
-└── rules/
-    └── AGENTS.md
+├── rules/
+│   └── AGENTS.md
+└── skills/
+    └── eling/
+        └── SKILL.md
 ```
 
 - `hooks.json` invokes `eling hook session-start`, `eling hook pre-invocation`, `eling hook stop`, and `eling hook post-tool-use` (with a 5-second timeout and `run_command` matcher).
-- `mcp_config.json` launches `eling mcp` over stdio.
+- `skills/eling/SKILL.md` teaches the agent how to use the `eling` CLI (`remember`, `ingest`, `recall`, `grep`, `timeline`, `forget`, `review`, `sleep`, `space`, `conflicts`, `trust`) on demand without loading MCP schemas.
 - When `PLUGIN_ROOT` is set by Antigravity, Eling writes standing rules automatically to `$PLUGIN_ROOT/rules/AGENTS.md`.
 
 ---
 
 ## 3. Codex CLI
 
-Copy [`integrations/codex/hooks.json`](../integrations/codex/hooks.json) and append [`integrations/codex/config.mcp.toml`](../integrations/codex/config.mcp.toml) to your Codex configuration.
+Copy [`integrations/codex/hooks.json`](../integrations/codex/hooks.json) and the bundled `skills/eling/SKILL.md` into your Codex configuration. (Legacy MCP config in [`integrations/codex/config.mcp.toml`](../integrations/codex/config.mcp.toml) is deprecated and optional.)
 
 **`hooks.json`:**
 
@@ -89,7 +93,7 @@ On `UserPromptSubmit`, `--harness codex` emits Codex's native injection envelope
 
 ## 4. Cursor
 
-Copy [`integrations/cursor/hooks.json`](../integrations/cursor/hooks.json) and [`integrations/cursor/mcp.json`](../integrations/cursor/mcp.json) into your Cursor configuration directory.
+Copy [`integrations/cursor/hooks.json`](../integrations/cursor/hooks.json) and `skills/eling/SKILL.md` into your Cursor configuration directory. (Legacy MCP config in [`integrations/cursor/mcp.json`](../integrations/cursor/mcp.json) is deprecated and optional.)
 
 **`hooks.json`:**
 
@@ -123,13 +127,13 @@ Copy [`integrations/cursor/hooks.json`](../integrations/cursor/hooks.json) and [
 }
 ```
 
-> Note: Cursor's `beforeSubmitPrompt` hook runs Eling's fast-path directives (`Remember:` / `Forget`) and returns `{ "continue": true }`; use Cursor's MCP tools (`memory_search`, `memory_grep`, `memory_timeline`) to pull evidence into context on demand.
+> Note: Cursor's `beforeSubmitPrompt` hook runs Eling's fast-path directives (`Remember:` / `Forget`) and returns `{ "continue": true }`; use the `eling` CLI (`eling recall`, `eling grep`, `eling timeline`) via the `eling` skill to pull evidence into context on demand.
 
 ---
 
 ## 5. OpenCode
 
-OpenCode uses native MCP configuration plus a thin Bun plugin ([`integrations/opencode/eling-plugin.ts`](../integrations/opencode/eling-plugin.ts)) that forwards lifecycle events to `eling hook --harness codex <event>`.
+OpenCode uses the thin Bun plugin ([`integrations/opencode/eling-plugin.ts`](../integrations/opencode/eling-plugin.ts)) that forwards lifecycle events to `eling hook --harness codex <event>`, paired with the `eling` CLI skill. Legacy MCP configuration (`integrations/opencode/opencode.json`) is deprecated and optional.
 
 **`opencode.json`:**
 
@@ -153,9 +157,11 @@ OpenCode uses native MCP configuration plus a thin Bun plugin ([`integrations/op
 
 ---
 
-## 6. Generic MCP Client
+## 6. Generic MCP Client *(Deprecated)*
 
-Any MCP-compatible client can use [`integrations/mcp/generic.json`](../integrations/mcp/generic.json):
+> **Deprecated:** `eling mcp` is deprecated in favor of the `eling` CLI + hooks + `eling` skill. Keep this template only for clients without shell access.
+
+Any MCP-compatible client can still use [`integrations/mcp/generic.json`](../integrations/mcp/generic.json):
 
 ```json
 {
