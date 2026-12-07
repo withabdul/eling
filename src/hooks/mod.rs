@@ -587,11 +587,11 @@ fn segment_is_verification_command(segment: &str) -> bool {
         return true;
     }
     if exe == "rustfmt" {
-        return rest.iter().any(|a| *a == "--check");
+        return rest.contains(&"--check");
     }
     if exe == "cargo" {
         return matches!(arg1.as_deref(), Some("test" | "clippy" | "check" | "build"))
-            || (arg1.as_deref() == Some("fmt") && rest.iter().any(|a| *a == "--check"));
+            || (arg1.as_deref() == Some("fmt") && rest.contains(&"--check"));
     }
     if matches!(exe.as_str(), "bun" | "npm" | "pnpm" | "yarn") {
         let sub = if arg1.as_deref() == Some("run") {
