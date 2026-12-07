@@ -207,7 +207,7 @@ fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&events)?);
         }
         Commands::Sleep { batch_limit, json } => {
-            let embedder = EmbedderConfig::from_env(true).build();
+            let embedder = EmbedderConfig::from_env_for_sleep().build();
             let llm = LlmConfig::from_env().build();
             let mut config = ConsolidatorConfig::new(scope, rules_md_path);
             config.batch_limit = batch_limit;

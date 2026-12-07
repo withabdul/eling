@@ -24,11 +24,14 @@ pub use curation::{apply_decay, cluster_and_prune_tool_failures, fold_episodic_n
 pub use heuristic::{anchor_relative_dates, passes_admission_gate, HeuristicConsolidator};
 
 const SLEEP_LEASE_KEY: &str = "sleep_consolidator";
+const DEFAULT_EMBED_REQUEST_BATCH_SIZE: usize = 8;
+const MAX_CONSECUTIVE_EMBED_BATCH_FAILURES: usize = 2;
 
 #[derive(Debug, Clone)]
 pub struct ConsolidatorConfig {
     pub batch_limit: usize,
     pub embed_batch_limit: usize,
+    pub embed_request_batch_size: usize,
     pub lease_ttl_secs: i64,
     pub decay_after_days: i64,
     pub decay_factor: f64,
@@ -42,6 +45,7 @@ impl ConsolidatorConfig {
         Self {
             batch_limit: 100,
             embed_batch_limit: 128,
+            embed_request_batch_size: DEFAULT_EMBED_REQUEST_BATCH_SIZE,
             lease_ttl_secs: 180,
             decay_after_days: 30,
             decay_factor: 0.85,
@@ -244,89 +248,110 @@ impl<'a> SleepConsolidator<'a> {
         let unembedded = self
             .store
             .list_unembedded_records(self.config.embed_batch_limit)?;
-        if !unembedded.is_empty() {
-            let texts: Vec<String> = unembedded.iter().map(|(_, _, _, t)| t.clone()).collect();
-            let vectors = self.embedder.embed_documents(&texts)?;
+        if !unembedded.is_empty() && self.embedder.model_name() != "none" {
+            let request_batch_size = self.config.embed_request_batch_size.max(1);
             let is_gemma = self.embedder.model_name().to_lowercase().contains("gemma");
-            for ((record_id, kind, scope, raw_content), maybe_vec) in
-                unembedded.into_iter().zip(vectors)
-            {
-                if let Some(vec) = maybe_vec {
-                    match self.store.upsert_vector(
-                        &record_id,
-                        kind,
-                        &scope,
-                        self.embedder.model_name(),
-                        &vec,
-                    ) {
-                        Ok(()) => report.vectors_backfilled += 1,
-                        Err(err) => {
-                            eprintln!(
-                                "eling warning: failed to store vector for {record_id}: {err}"
-                            );
-                        }
-                    }
-                    if kind == CandidateKind::RawEvent {
-                        let is_user_author = self
-                            .store
-                            .get_event(&record_id)?
-                            .is_some_and(|e| e.author_id.eq_ignore_ascii_case("user"));
-                        let chunks = chunk_event_for_embedding(&raw_content);
-                        if chunks.len() > 1 {
-                            let chunk_inputs: Vec<String> = chunks
-                                .iter()
-                                .map(|c| {
-                                    if is_gemma {
-                                        format_embedding_gemma_titled_document(&c.title, &c.text)
-                                    } else {
-                                        c.text.clone()
-                                    }
-                                })
-                                .collect();
-                            if let Ok(chunk_vecs) = self.embedder.embed_documents(&chunk_inputs) {
-                                let pairs: Vec<(usize, bool, Vec<f32>)> = chunks
-                                    .iter()
-                                    .zip(chunk_vecs)
-                                    .filter_map(|(c, v)| {
-                                        let is_user = c.is_user_digest || is_user_author;
-                                        v.map(|vec| (c.chunk_index, is_user, vec))
-                                    })
-                                    .collect();
-                                let entries: Vec<ChunkVectorEntry<'_>> = pairs
-                                    .iter()
-                                    .map(|(idx, is_user, vec)| ChunkVectorEntry {
-                                        record_id: &record_id,
-                                        chunk_index: *idx,
-                                        record_kind: CandidateKind::RawEvent,
-                                        scope_uri: &scope,
-                                        model_name: self.embedder.model_name(),
-                                        vector: vec.as_slice(),
-                                        is_user_chunk: *is_user,
-                                    })
-                                    .collect();
-                                if let Err(err) = self.store.upsert_chunk_vectors_batch(&entries) {
-                                    eprintln!(
-                                        "eling warning: failed to store chunk vectors for {record_id}: {err}"
-                                    );
-                                }
-                            }
-                        } else if is_user_author {
-                            let entry = ChunkVectorEntry {
-                                record_id: &record_id,
-                                chunk_index: 0,
-                                record_kind: CandidateKind::RawEvent,
-                                scope_uri: &scope,
-                                model_name: self.embedder.model_name(),
-                                vector: vec.as_slice(),
-                                is_user_chunk: true,
-                            };
-                            if let Err(err) = self.store.upsert_chunk_vector(&entry) {
+            let mut consecutive_failures = 0usize;
+            for batch in unembedded.chunks(request_batch_size) {
+                let texts: Vec<String> = batch.iter().map(|(_, _, _, t)| t.clone()).collect();
+                let vectors = self.embedder.embed_documents(&texts)?;
+                let mut batch_hits = 0usize;
+                for ((record_id, kind, scope, raw_content), maybe_vec) in batch.iter().zip(vectors)
+                {
+                    if let Some(vec) = maybe_vec {
+                        batch_hits += 1;
+                        match self.store.upsert_vector(
+                            record_id,
+                            *kind,
+                            scope,
+                            self.embedder.model_name(),
+                            &vec,
+                        ) {
+                            Ok(()) => report.vectors_backfilled += 1,
+                            Err(err) => {
                                 eprintln!(
-                                    "eling warning: failed to store user chunk vector for {record_id}: {err}"
+                                    "eling warning: failed to store vector for {record_id}: {err}"
                                 );
                             }
                         }
+                        if *kind == CandidateKind::RawEvent {
+                            let is_user_author = self
+                                .store
+                                .get_event(record_id)?
+                                .is_some_and(|e| e.author_id.eq_ignore_ascii_case("user"));
+                            let chunks = chunk_event_for_embedding(raw_content);
+                            if chunks.len() > 1 {
+                                let chunk_inputs: Vec<String> = chunks
+                                    .iter()
+                                    .map(|c| {
+                                        if is_gemma {
+                                            format_embedding_gemma_titled_document(
+                                                &c.title, &c.text,
+                                            )
+                                        } else {
+                                            c.text.clone()
+                                        }
+                                    })
+                                    .collect();
+                                if let Ok(chunk_vecs) = embed_documents_chunked(
+                                    self.embedder,
+                                    &chunk_inputs,
+                                    request_batch_size,
+                                ) {
+                                    let pairs: Vec<(usize, bool, Vec<f32>)> = chunks
+                                        .iter()
+                                        .zip(chunk_vecs)
+                                        .filter_map(|(c, v)| {
+                                            let is_user = c.is_user_digest || is_user_author;
+                                            v.map(|vec| (c.chunk_index, is_user, vec))
+                                        })
+                                        .collect();
+                                    let entries: Vec<ChunkVectorEntry<'_>> = pairs
+                                        .iter()
+                                        .map(|(idx, is_user, vec)| ChunkVectorEntry {
+                                            record_id,
+                                            chunk_index: *idx,
+                                            record_kind: CandidateKind::RawEvent,
+                                            scope_uri: scope,
+                                            model_name: self.embedder.model_name(),
+                                            vector: vec.as_slice(),
+                                            is_user_chunk: *is_user,
+                                        })
+                                        .collect();
+                                    if let Err(err) =
+                                        self.store.upsert_chunk_vectors_batch(&entries)
+                                    {
+                                        eprintln!(
+                                            "eling warning: failed to store chunk vectors for {record_id}: {err}"
+                                        );
+                                    }
+                                }
+                            } else if is_user_author {
+                                let entry = ChunkVectorEntry {
+                                    record_id,
+                                    chunk_index: 0,
+                                    record_kind: CandidateKind::RawEvent,
+                                    scope_uri: scope,
+                                    model_name: self.embedder.model_name(),
+                                    vector: vec.as_slice(),
+                                    is_user_chunk: true,
+                                };
+                                if let Err(err) = self.store.upsert_chunk_vector(&entry) {
+                                    eprintln!(
+                                        "eling warning: failed to store user chunk vector for {record_id}: {err}"
+                                    );
+                                }
+                            }
+                        }
                     }
+                }
+                if batch_hits == 0 {
+                    consecutive_failures += 1;
+                    if consecutive_failures >= MAX_CONSECUTIVE_EMBED_BATCH_FAILURES {
+                        break;
+                    }
+                } else {
+                    consecutive_failures = 0;
                 }
             }
         }
@@ -368,4 +393,16 @@ fn is_exact_active_duplicate(
     Ok(existing
         .iter()
         .any(|i| i.content.trim().to_lowercase() == target))
+}
+
+fn embed_documents_chunked(
+    embedder: &dyn Embedder,
+    texts: &[String],
+    batch_size: usize,
+) -> Result<Vec<Option<Vec<f32>>>> {
+    let mut out = Vec::with_capacity(texts.len());
+    for chunk in texts.chunks(batch_size.max(1)) {
+        out.extend(embedder.embed_documents(chunk)?);
+    }
+    Ok(out)
 }

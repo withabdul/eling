@@ -84,6 +84,15 @@ fn handle_embed_http_error(
     }
 }
 
+const SLEEP_EMBED_DEFAULT_TIMEOUT_MS: u64 = 15_000;
+
+pub(crate) fn resolve_sleep_embed_timeout_ms(
+    base_timeout_ms: u64,
+    sleep_override: Option<u64>,
+) -> u64 {
+    sleep_override.unwrap_or_else(|| base_timeout_ms.max(SLEEP_EMBED_DEFAULT_TIMEOUT_MS))
+}
+
 #[derive(Debug, Clone)]
 pub struct EmbedderConfig {
     pub provider: String,
@@ -124,6 +133,15 @@ impl EmbedderConfig {
             timeout_ms,
             fail_open,
         }
+    }
+
+    pub fn from_env_for_sleep() -> Self {
+        let mut config = Self::from_env(true);
+        let sleep_override = std::env::var("ELING_SLEEP_EMBED_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok());
+        config.timeout_ms = resolve_sleep_embed_timeout_ms(config.timeout_ms, sleep_override);
+        config
     }
 
     pub fn build(&self) -> Box<dyn Embedder> {

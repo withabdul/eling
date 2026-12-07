@@ -1,7 +1,7 @@
 use crate::core::domain::{ItemType, MemoryEvent, ScopeUri, VerificationStatus};
 use crate::core::error::Result;
 
-use super::embedder::{Embedder, OllamaEmbedder, OpenAiEmbedder};
+use super::embedder::{resolve_sleep_embed_timeout_ms, Embedder, OllamaEmbedder, OpenAiEmbedder};
 use super::llm::{GeminiLlm, LlmConsolidationClient, OpenAiCompatibleLlm};
 use super::test_support::spawn_mock_http_server;
 
@@ -173,4 +173,13 @@ fn llm_falls_back_to_heuristic_on_http_error() -> Result<()> {
     assert_eq!(items[0].item_type, ItemType::SemanticFact);
     let _ = handle.join();
     Ok(())
+}
+
+#[test]
+fn sleep_embed_timeout_uses_batch_floor_and_respects_override() {
+    assert_eq!(resolve_sleep_embed_timeout_ms(150, None), 15_000);
+    assert_eq!(resolve_sleep_embed_timeout_ms(1_500, None), 15_000);
+    assert_eq!(resolve_sleep_embed_timeout_ms(60_000, None), 60_000);
+    assert_eq!(resolve_sleep_embed_timeout_ms(1_500, Some(30_000)), 30_000);
+    assert_eq!(resolve_sleep_embed_timeout_ms(60_000, Some(5_000)), 5_000);
 }
