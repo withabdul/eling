@@ -4,8 +4,8 @@
       "command": "eling",
       "args": ["mcp"],
       "env": {
-        "ELING_DB_PATH": "/path/to/eling/memory.db",
-        "ELING_RULES_PATH": "/path/to/AGENTS.md"
+        "ELING_DB_PATH": "~/.eling/memory.db",
+        "ELING_RULES_PATH": "~/.eling/rules/AGENTS.md"
       }
     }
   }

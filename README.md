@@ -109,7 +109,7 @@ The plugin automatically wires lifecycle hooks (`SessionStart`, `PreInvocation`,
 
 #### Multi-Harness Standalone (`Codex CLI`, `Cursor`, `OpenCode`, Any MCP Client)
 
-Download `eling-cli-<target>.zip` (or `.tar.gz`), place `eling` on your `PATH`, and copy the matching template from `integrations/`:
+Download `eling-cli-<target>.zip` (or `.tar.gz`), extract into `~/.eling/` (binary at `~/.eling/bin/eling` or `%USERPROFILE%\.eling\bin\eling.exe`), add `~/.eling/bin` to your `PATH`, and copy the matching template from `~/.eling/integrations/`:
 
 | Harness | Config Templates | Hook Adapter / Integration |
 |---|---|---|
@@ -198,7 +198,7 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 
 | Variable | Default | Description |
 |---|---|---|
-| `ELING_DB_PATH` | `$PLUGIN_DATA/memory.db` or `./eling.db` | SQLite database file path |
+| `ELING_DB_PATH` | `$PLUGIN_DATA/memory.db`, then `~/.eling/memory.db` | SQLite database file path |
 | `ELING_RULES_PATH` | `$PLUGIN_ROOT/rules/AGENTS.md` | Auto-generated standing rules markdown path |
 | `ELING_SCOPE_URI` | Auto-derived `user:me/proj:<cwd>` | Explicit Scope URI override |
 | `ELING_EMBED_PROVIDER` | `none` | `ollama`, `openai`, `onnx` (with `--features local-onnx`), or `none` |

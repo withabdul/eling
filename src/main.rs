@@ -300,7 +300,17 @@ fn resolve_db_path(explicit: Option<PathBuf>) -> PathBuf {
             return PathBuf::from(plugin_data).join("memory.db");
         }
     }
+    if let Some(home) = resolve_home_dir() {
+        return home.join(".eling").join("memory.db");
+    }
     PathBuf::from("eling.db")
+}
+
+fn resolve_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
 }
 
 fn resolve_rules_path(explicit: Option<PathBuf>) -> Option<PathBuf> {

@@ -58,11 +58,11 @@ jobs:
           cp plugin/rules/AGENTS.md dist/eling/rules/AGENTS.md
           tar -czf "eling-${{ matrix.target }}.tar.gz" -C dist eling
 
-          mkdir -p dist/eling-cli
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" dist/eling-cli/
+          mkdir -p dist/eling-cli/bin
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" dist/eling-cli/bin/
           cp -r integrations dist/eling-cli/integrations
           cp README.md LICENSE dist/eling-cli/
-          tar -czf "eling-cli-${{ matrix.target }}.tar.gz" -C dist eling-cli
+          tar -czf "eling-cli-${{ matrix.target }}.tar.gz" -C dist/eling-cli .
       - name: Package Antigravity plugin and standalone CLI bundles (Windows)
         if: matrix.archive_ext == 'zip'
         shell: pwsh
@@ -75,11 +75,11 @@ jobs:
           Copy-Item plugin/rules/AGENTS.md dist/eling/rules/AGENTS.md
           Compress-Archive -Path dist/eling -DestinationPath "eling-${{ matrix.target }}.zip"
 
-          New-Item -ItemType Directory -Force -Path dist/eling-cli | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" dist/eling-cli/
+          New-Item -ItemType Directory -Force -Path dist/eling-cli/bin | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" dist/eling-cli/bin/
           Copy-Item -Recurse integrations dist/eling-cli/integrations
           Copy-Item README.md, LICENSE dist/eling-cli/
-          Compress-Archive -Path dist/eling-cli -DestinationPath "eling-cli-${{ matrix.target }}.zip"
+          Compress-Archive -Path dist/eling-cli/* -DestinationPath "eling-cli-${{ matrix.target }}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: eling-${{ matrix.target }}
