@@ -1,5 +1,6 @@
 use eling::core::domain::{
-    ItemType, NewEvent, NewMemoryItem, RecallQuery, RelationKind, ScopeUri, VerificationStatus,
+    ActorRole, ItemType, NewEvent, NewMemoryItem, RecallQuery, RelationKind, ScopeUri,
+    VerificationStatus,
 };
 use eling::core::error::Result;
 use eling::http::embedder::NoopEmbedder;
@@ -58,6 +59,7 @@ fn eval_50_longmemeval_style_suite() -> Result<()> {
             session_id: format!("lit-{idx}"),
             scope_uri: scope.clone(),
             author_id: "user".to_string(),
+            actor_role: ActorRole::User,
             content_raw: (*raw).to_string(),
             occurred_at: Some(format!("2026-02-{:02}T09:00:00Z", idx + 1)),
             verification_status: VerificationStatus::ToolVerified,
@@ -72,6 +74,7 @@ fn eval_50_longmemeval_style_suite() -> Result<()> {
         let i1 = store.insert_item(NewMemoryItem {
             item_type: ItemType::SemanticFact,
             scope_uri: scope.clone(),
+            author_id: "me".to_string(),
             content: format!("{hub} delegates work to {leaf}"),
             source_event_ids: vec![],
             valid_from: Some(format!("2026-03-{:02}T08:00:00Z", idx + 1)),
@@ -83,6 +86,7 @@ fn eval_50_longmemeval_style_suite() -> Result<()> {
         let i2 = store.insert_item(NewMemoryItem {
             item_type: ItemType::SemanticFact,
             scope_uri: scope.clone(),
+            author_id: "me".to_string(),
             content: format!("{leaf} requires {secret}"),
             source_event_ids: vec![],
             valid_from: Some(format!("2026-03-{:02}T09:00:00Z", idx + 1)),
@@ -105,6 +109,7 @@ fn eval_50_longmemeval_style_suite() -> Result<()> {
         let old_item = store.insert_item(NewMemoryItem {
             item_type: ItemType::SemanticFact,
             scope_uri: scope.clone(),
+            author_id: "me".to_string(),
             content: format!("{key} was set to {old_val}"),
             source_event_ids: vec![],
             valid_from: Some("2026-04-01T00:00:00Z".to_string()),
@@ -116,6 +121,7 @@ fn eval_50_longmemeval_style_suite() -> Result<()> {
         store.insert_item(NewMemoryItem {
             item_type: ItemType::SemanticFact,
             scope_uri: scope.clone(),
+            author_id: "me".to_string(),
             content: format!("{key} was set to {new_val}"),
             source_event_ids: vec![],
             valid_from: Some("2026-09-01T00:00:00Z".to_string()),

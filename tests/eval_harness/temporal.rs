@@ -1,5 +1,5 @@
 use eling::core::domain::{
-    ItemType, NewEvent, NewMemoryItem, RecallQuery, ScopeUri, VerificationStatus,
+    ActorRole, ItemType, NewEvent, NewMemoryItem, RecallQuery, ScopeUri, VerificationStatus,
 };
 use eling::core::error::Result;
 use eling::http::embedder::NoopEmbedder;
@@ -15,6 +15,7 @@ fn eval_longmemeval_temporal_update_and_chronological_order() -> Result<()> {
         session_id: "s1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Primary production database is SQLite".to_string(),
         occurred_at: Some("2026-01-10T10:00:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -23,6 +24,7 @@ fn eval_longmemeval_temporal_update_and_chronological_order() -> Result<()> {
     let f1 = store.insert_item(NewMemoryItem {
         item_type: ItemType::SemanticFact,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "Primary production database is SQLite".to_string(),
         source_event_ids: vec![e1.id.clone()],
         valid_from: Some("2026-01-10T10:00:00Z".to_string()),
@@ -36,6 +38,7 @@ fn eval_longmemeval_temporal_update_and_chronological_order() -> Result<()> {
         session_id: "s2".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Migrated primary production database to PostgreSQL".to_string(),
         occurred_at: Some("2026-06-15T10:00:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -44,6 +47,7 @@ fn eval_longmemeval_temporal_update_and_chronological_order() -> Result<()> {
     let f2 = store.insert_item(NewMemoryItem {
         item_type: ItemType::SemanticFact,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "Primary production database is PostgreSQL".to_string(),
         source_event_ids: vec![e2.id.clone()],
         valid_from: Some("2026-06-15T10:00:00Z".to_string()),
@@ -57,6 +61,7 @@ fn eval_longmemeval_temporal_update_and_chronological_order() -> Result<()> {
         session_id: "s3".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Upgraded primary production database to CockroachDB".to_string(),
         occurred_at: Some("2026-11-20T10:00:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -65,6 +70,7 @@ fn eval_longmemeval_temporal_update_and_chronological_order() -> Result<()> {
     let _f3 = store.insert_item(NewMemoryItem {
         item_type: ItemType::SemanticFact,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "Primary production database is CockroachDB".to_string(),
         source_event_ids: vec![e3.id],
         valid_from: Some("2026-11-20T10:00:00Z".to_string()),
@@ -117,6 +123,7 @@ fn eval_disagreement_surfacing_and_abstention_guardrail() -> Result<()> {
     let claim_a = store.insert_item(NewMemoryItem {
         item_type: ItemType::SemanticFact,
         scope_uri: scope.clone(),
+        author_id: "abdul".to_string(),
         content: "Production cluster deploys to Singapore region".to_string(),
         source_event_ids: vec![],
         valid_from: Some("2026-12-05T08:00:00Z".to_string()),
@@ -128,6 +135,7 @@ fn eval_disagreement_surfacing_and_abstention_guardrail() -> Result<()> {
     let claim_b = store.insert_item(NewMemoryItem {
         item_type: ItemType::SemanticFact,
         scope_uri: scope.clone(),
+        author_id: "budi".to_string(),
         content: "Production cluster deploys to Tokyo region".to_string(),
         source_event_ids: vec![],
         valid_from: Some("2026-12-05T08:10:00Z".to_string()),

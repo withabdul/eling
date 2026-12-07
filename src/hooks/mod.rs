@@ -9,16 +9,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-use crate::core::domain::{sha256_hex, NewEvent, RecallQuery, ScopeUri, VerificationStatus};
+use crate::core::config::{load_global_config, resolve_context, GlobalConfig, ResolvedContext};
+use crate::core::domain::{
+    sha256_hex, ActorRole, NewEvent, RecallQuery, ScopeUri, VerificationStatus,
+};
 use crate::core::error::Result;
-use crate::core::fast_path::{execute_fast_path, FastPathOutcome};
+use crate::core::fast_path::{execute_fast_path_for_author, FastPathOutcome};
 use crate::http::embedder::Embedder;
 use crate::retrieval::{render_context_blocks, HybridRetriever};
 use crate::store::MemoryStore;
 
 pub use adapter::{dispatch_hook, HookDispatch, HookEventKind, HookHarness};
 pub use process::{spawn_detached_sleep, system_pid_alive};
-pub use transcript::{ingest_transcript_delta, sanitize_transcript_content};
+pub use transcript::{
+    ingest_transcript_delta, ingest_transcript_delta_with_author, sanitize_transcript_content,
+};
 
 const DEFAULT_WATERMARK_TOKENS: i64 = 15_000;
 
@@ -107,6 +112,9 @@ pub struct HookContext {
     pub rules_md_path: Option<PathBuf>,
     pub sleep_watermark_tokens: i64,
     pub spawn_sleep: bool,
+    pub default_space: Option<String>,
+    pub default_author: Option<String>,
+    pub global_config: GlobalConfig,
 }
 
 impl HookContext {
@@ -120,23 +128,49 @@ impl HookContext {
             rules_md_path,
             sleep_watermark_tokens: watermark,
             spawn_sleep: true,
+            default_space: None,
+            default_author: None,
+            global_config: load_global_config(None),
         }
     }
+}
+
+fn workspace_path_from_common(common: &CommonHookInput) -> Option<&Path> {
+    common
+        .workspace_paths
+        .as_ref()
+        .and_then(|paths| paths.first())
+        .or(common.cwd.as_ref())
+        .map(Path::new)
 }
 
 pub fn resolve_scope_from_common(
     common: &CommonHookInput,
     fallback: Option<&ScopeUri>,
 ) -> ScopeUri {
-    if let Some(scope) = fallback {
-        return scope.clone();
-    }
-    let path_str = common
-        .workspace_paths
-        .as_ref()
-        .and_then(|paths| paths.first())
-        .or(common.cwd.as_ref());
-    ScopeUri::from_path_or_default(path_str.map(Path::new))
+    let global = load_global_config(None);
+    resolve_context(
+        workspace_path_from_common(common),
+        fallback,
+        None,
+        None,
+        &global,
+    )
+    .write_scope
+}
+
+fn resolve_hook_context(
+    common: &CommonHookInput,
+    ctx: &HookContext,
+    scope_override: Option<&ScopeUri>,
+) -> ResolvedContext {
+    resolve_context(
+        workspace_path_from_common(common),
+        scope_override,
+        ctx.default_space.as_deref(),
+        ctx.default_author.as_deref(),
+        &ctx.global_config,
+    )
 }
 
 pub fn handle_session_start(
@@ -166,7 +200,7 @@ pub fn handle_pre_invocation(
         return Ok(PreInvocationOutput::default());
     }
 
-    let scope = resolve_scope_from_common(&input.common, scope_override);
+    let resolved = resolve_hook_context(&input.common, ctx, scope_override);
     let session_id = input
         .common
         .conversation_id
@@ -178,10 +212,11 @@ pub fn handle_pre_invocation(
     }
 
     let mut messages: Vec<String> = Vec::new();
-    match execute_fast_path(
+    match execute_fast_path_for_author(
         store,
-        &scope,
+        &resolved.write_scope,
         session_id,
+        &resolved.author_id,
         user_input,
         ctx.rules_md_path.as_deref(),
     )? {
@@ -209,7 +244,8 @@ pub fn handle_pre_invocation(
         FastPathOutcome::None => {}
     }
 
-    let mut recall_query = RecallQuery::new(user_input, scope);
+    let mut recall_query = RecallQuery::new(user_input, resolved.write_scope);
+    recall_query.read_scopes = resolved.read_scopes;
     recall_query.limit = 6;
     recall_query.raw_slot_limit = 3;
     recall_query.conversation_id = input.common.conversation_id.clone();
@@ -251,7 +287,7 @@ pub fn handle_stop(
         });
     }
 
-    let scope = resolve_scope_from_common(&input.common, scope_override);
+    let resolved = resolve_hook_context(&input.common, ctx, scope_override);
     let session_id = input
         .common
         .conversation_id
@@ -261,7 +297,13 @@ pub fn handle_stop(
     let mut ingested_any = false;
     if let Some(ref transcript_path) = input.common.transcript_path {
         if Path::new(transcript_path).exists() {
-            let count = ingest_transcript_delta(store, transcript_path, session_id, &scope)?;
+            let count = ingest_transcript_delta_with_author(
+                store,
+                transcript_path,
+                session_id,
+                &resolved.write_scope,
+                &resolved.author_id,
+            )?;
             ingested_any = count > 0;
         }
     }
@@ -273,8 +315,9 @@ pub fn handle_stop(
                 let idemp = format!("{session_id}:stop:{}", sha256_hex(&trimmed));
                 if let Err(err) = store.append_event(NewEvent {
                     session_id: session_id.to_string(),
-                    scope_uri: scope,
-                    author_id: "user".to_string(),
+                    scope_uri: resolved.write_scope,
+                    author_id: resolved.author_id,
+                    actor_role: ActorRole::User,
                     content_raw: trimmed,
                     occurred_at: None,
                     verification_status: VerificationStatus::Unverified,
@@ -329,6 +372,7 @@ pub fn handle_post_tool_use(
             session_id: session_id.to_string(),
             scope_uri: scope,
             author_id: "tool_error".to_string(),
+            actor_role: ActorRole::ToolError,
             content_raw: failure_text,
             occurred_at: None,
             verification_status: VerificationStatus::ToolVerified,
@@ -349,6 +393,7 @@ pub fn handle_post_tool_use(
         session_id: session_id.to_string(),
         scope_uri: scope,
         author_id: "tool".to_string(),
+        actor_role: ActorRole::Tool,
         content_raw: receipt_text,
         occurred_at: None,
         verification_status: VerificationStatus::ToolVerified,

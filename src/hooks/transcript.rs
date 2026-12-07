@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::core::domain::{NewEvent, ScopeUri, VerificationStatus};
+use crate::core::domain::{ActorRole, NewEvent, ScopeUri, VerificationStatus};
 use crate::core::error::Result;
 use crate::store::MemoryStore;
 
@@ -11,6 +11,16 @@ pub fn ingest_transcript_delta(
     transcript_path: &str,
     session_id: &str,
     scope_uri: &ScopeUri,
+) -> Result<usize> {
+    ingest_transcript_delta_with_author(store, transcript_path, session_id, scope_uri, "me")
+}
+
+pub fn ingest_transcript_delta_with_author(
+    store: &MemoryStore,
+    transcript_path: &str,
+    session_id: &str,
+    scope_uri: &ScopeUri,
+    user_author_id: &str,
 ) -> Result<usize> {
     let mut file = File::open(transcript_path)?;
     let file_len = file.metadata()?.len();
@@ -33,6 +43,12 @@ pub fn ingest_transcript_delta(
     let slice = &buf[..last_newline];
     let text = String::from_utf8_lossy(slice);
 
+    let resolved_user_author = if user_author_id.trim().is_empty() {
+        "me"
+    } else {
+        user_author_id.trim()
+    };
+
     let mut ingested = 0;
     let mut line_offset = cursor;
     for raw_line in text.split_inclusive('\n') {
@@ -42,12 +58,18 @@ pub fn ingest_transcript_delta(
         if trimmed.is_empty() {
             continue;
         }
-        if let Some((author, content, occurred_at)) = extract_transcript_entry(trimmed) {
+        if let Some((actor_role, content, occurred_at)) = extract_transcript_entry(trimmed) {
+            let author_id = match actor_role {
+                ActorRole::User => resolved_user_author.to_string(),
+                ActorRole::Assistant => "assistant".to_string(),
+                other => other.as_str().to_string(),
+            };
             let idemp = format!("{session_id}:offset:{current_offset}");
             match store.append_event(NewEvent {
                 session_id: session_id.to_string(),
                 scope_uri: scope_uri.clone(),
-                author_id: author,
+                author_id,
+                actor_role,
                 content_raw: content,
                 occurred_at,
                 verification_status: VerificationStatus::Unverified,
@@ -67,7 +89,7 @@ pub fn ingest_transcript_delta(
     Ok(ingested)
 }
 
-fn extract_transcript_entry(line: &str) -> Option<(String, String, Option<String>)> {
+fn extract_transcript_entry(line: &str) -> Option<(ActorRole, String, Option<String>)> {
     let parsed: Value = serde_json::from_str(line).ok()?;
     let occurred_at = parsed
         .get("timestamp")
@@ -84,10 +106,10 @@ fn extract_transcript_entry(line: &str) -> Option<(String, String, Option<String
         .unwrap_or("unknown")
         .to_lowercase();
 
-    let author = if role.contains("user") {
-        "user".to_string()
+    let actor_role = if role.contains("user") {
+        ActorRole::User
     } else if role.contains("assistant") || role.contains("model") || role.contains("agent") {
-        "assistant".to_string()
+        ActorRole::Assistant
     } else {
         return None;
     };
@@ -117,7 +139,7 @@ fn extract_transcript_entry(line: &str) -> Option<(String, String, Option<String
         return None;
     }
 
-    Some((author, cleaned, occurred_at))
+    Some((actor_role, cleaned, occurred_at))
 }
 
 pub fn sanitize_transcript_content(raw: &str) -> String {

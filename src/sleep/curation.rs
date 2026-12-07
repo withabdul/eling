@@ -2,8 +2,8 @@ use chrono::{Duration, Utc};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::core::domain::{
-    now_iso8601, ItemType, MemoryEvent, MemoryItem, NewMemoryItem, RelationKind, ScopeUri,
-    VerificationStatus,
+    now_iso8601, ActorRole, ItemType, MemoryEvent, MemoryItem, NewMemoryItem, RelationKind,
+    ScopeUri, VerificationStatus,
 };
 use crate::core::error::Result;
 use crate::core::similarity::{jaccard_similarity, meaningful_tokens};
@@ -14,7 +14,7 @@ const FOLD_JACCARD_THRESHOLD: f64 = 0.40;
 const FOLD_CONTENT_MAX_CHARS: usize = 600;
 
 pub fn cluster_and_prune_tool_failures(store: &MemoryStore) -> Result<(usize, usize)> {
-    let failures = store.list_events_by_author("tool_error", 200)?;
+    let failures = store.list_events_by_role(ActorRole::ToolError, 200)?;
     if failures.len() < 2 {
         return Ok((0, 0));
     }
@@ -68,6 +68,7 @@ pub fn cluster_and_prune_tool_failures(store: &MemoryStore) -> Result<(usize, us
             store.insert_item(NewMemoryItem {
                 item_type: ItemType::ProceduralSkill,
                 scope_uri: scope.clone(),
+                author_id: latest.author_id.clone(),
                 content: rule_text,
                 source_event_ids: vec![latest.id.clone()],
                 valid_from: Some(latest.occurred_at.clone()),
@@ -197,9 +198,14 @@ pub fn fold_episodic_notes(store: &MemoryStore) -> Result<usize> {
                     + "...";
             }
 
+            let primary_author = cluster_items
+                .last()
+                .map(|i| i.author_id.clone())
+                .unwrap_or_else(|| "me".to_string());
             let folded_item = store.insert_item(NewMemoryItem {
                 item_type: ItemType::EpisodicNote,
                 scope_uri: scope.clone(),
+                author_id: primary_author,
                 content: folded_content,
                 source_event_ids: merged_sources.into_iter().collect(),
                 valid_from: Some(latest_valid_from),

@@ -1,9 +1,9 @@
-use rusqlite::params;
+use rusqlite::{params_from_iter, types::Value as SqlValue};
 use std::collections::HashMap;
 
 use crate::core::domain::{CandidateKind, MemoryEvent, ScopeUri};
 use crate::core::error::Result;
-use crate::store::{row_to_event, scope_params, MemoryStore};
+use crate::store::{build_scopes_clause, row_to_event, MemoryStore, EVENT_SELECT_COLS};
 
 use super::query::{build_phrase_fts_query, build_safe_fts_query, matches_literal_or_glob};
 use super::update_top2;
@@ -15,10 +15,19 @@ impl MemoryStore {
         scope_uri: &ScopeUri,
         limit: usize,
     ) -> Result<Vec<(String, CandidateKind, f64)>> {
+        self.search_fts_multi(query, std::slice::from_ref(scope_uri), limit)
+    }
+
+    pub fn search_fts_multi(
+        &self,
+        query: &str,
+        scopes: &[ScopeUri],
+        limit: usize,
+    ) -> Result<Vec<(String, CandidateKind, f64)>> {
         let Some(fts_expr) = build_safe_fts_query(query) else {
             return Ok(Vec::new());
         };
-        self.run_fts_doc_query(&fts_expr, scope_uri, limit)
+        self.run_fts_doc_query_multi(&fts_expr, scopes, limit)
     }
 
     pub fn search_fts_chunks(
@@ -28,23 +37,45 @@ impl MemoryStore {
         limit: usize,
         prefer_user_chunks: bool,
     ) -> Result<Vec<(String, CandidateKind, f64, f64)>> {
-        if limit == 0 {
+        self.search_fts_chunks_multi(
+            query,
+            std::slice::from_ref(scope_uri),
+            limit,
+            prefer_user_chunks,
+        )
+    }
+
+    pub fn search_fts_chunks_multi(
+        &self,
+        query: &str,
+        scopes: &[ScopeUri],
+        limit: usize,
+        prefer_user_chunks: bool,
+    ) -> Result<Vec<(String, CandidateKind, f64, f64)>> {
+        if scopes.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
         let Some(fts_expr) = build_safe_fts_query(query) else {
             return Ok(Vec::new());
         };
-        let (exact, pattern) = scope_params(scope_uri);
+        let (scope_clause, scope_vals) = build_scopes_clause(scopes, 2);
         let raw_limit = (limit * 6).max(60);
-        let mut stmt = self.conn.prepare(
+        let mut values = Vec::with_capacity(2 + scope_vals.len());
+        values.push(SqlValue::Text(fts_expr));
+        values.extend(scope_vals);
+        let limit_idx = values.len() + 1;
+        values.push(SqlValue::Integer(raw_limit as i64));
+
+        let sql = format!(
             "SELECT record_id, record_kind, is_user_chunk, bm25(fts_chunks) AS rank_score
              FROM fts_chunks
              WHERE fts_chunks MATCH ?1
-               AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')
+               AND {scope_clause}
              ORDER BY rank_score ASC
-             LIMIT ?4",
-        )?;
-        let rows = stmt.query_map(params![fts_expr, exact, pattern, raw_limit as i64], |row| {
+             LIMIT ?{limit_idx}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
             let record_id: String = row.get(0)?;
             let kind_raw: String = row.get(1)?;
             let is_user: i64 = row.get(2)?;
@@ -87,35 +118,47 @@ impl MemoryStore {
         scope_uri: &ScopeUri,
         limit: usize,
     ) -> Result<Vec<(String, CandidateKind, f64)>> {
-        if limit == 0 {
+        self.search_fts_phrases_multi(query, std::slice::from_ref(scope_uri), limit)
+    }
+
+    pub fn search_fts_phrases_multi(
+        &self,
+        query: &str,
+        scopes: &[ScopeUri],
+        limit: usize,
+    ) -> Result<Vec<(String, CandidateKind, f64)>> {
+        if scopes.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
         let Some(phrase_expr) = build_phrase_fts_query(query) else {
             return Ok(Vec::new());
         };
-        let (exact, pattern) = scope_params(scope_uri);
+        let (scope_clause, scope_vals) = build_scopes_clause(scopes, 2);
         let raw_limit = (limit * 4).max(40);
-        let mut best: HashMap<(String, CandidateKind), f64> = HashMap::new();
+        let mut values = Vec::with_capacity(2 + scope_vals.len());
+        values.push(SqlValue::Text(phrase_expr.clone()));
+        values.extend(scope_vals);
+        let limit_idx = values.len() + 1;
+        values.push(SqlValue::Integer(raw_limit as i64));
 
+        let mut best: HashMap<(String, CandidateKind), f64> = HashMap::new();
         {
-            let mut stmt = self.conn.prepare(
+            let sql = format!(
                 "SELECT record_id, record_kind, bm25(fts_chunks) AS rank_score
                  FROM fts_chunks
                  WHERE fts_chunks MATCH ?1
-                   AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')
+                   AND {scope_clause}
                  ORDER BY rank_score ASC
-                 LIMIT ?4",
-            )?;
-            let rows = stmt.query_map(
-                params![phrase_expr, exact, pattern, raw_limit as i64],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, f64>(2)?,
-                    ))
-                },
-            )?;
+                 LIMIT ?{limit_idx}"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, f64>(2)?,
+                ))
+            })?;
             for row in rows {
                 let (record_id, kind_raw, bm25_val) = row?;
                 if let Some(kind) = CandidateKind::parse(&kind_raw) {
@@ -128,7 +171,7 @@ impl MemoryStore {
             }
         }
 
-        for (record_id, kind, score) in self.run_fts_doc_query(&phrase_expr, scope_uri, limit)? {
+        for (record_id, kind, score) in self.run_fts_doc_query_multi(&phrase_expr, scopes, limit)? {
             let entry = best.entry((record_id, kind)).or_insert(0.0);
             if score > *entry {
                 *entry = score;
@@ -144,25 +187,32 @@ impl MemoryStore {
         Ok(ranked)
     }
 
-    fn run_fts_doc_query(
+    fn run_fts_doc_query_multi(
         &self,
         fts_expr: &str,
-        scope_uri: &ScopeUri,
+        scopes: &[ScopeUri],
         limit: usize,
     ) -> Result<Vec<(String, CandidateKind, f64)>> {
-        if limit == 0 {
+        if scopes.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let (exact, pattern) = scope_params(scope_uri);
-        let mut stmt = self.conn.prepare(
+        let (scope_clause, scope_vals) = build_scopes_clause(scopes, 2);
+        let mut values = Vec::with_capacity(2 + scope_vals.len());
+        values.push(SqlValue::Text(fts_expr.to_string()));
+        values.extend(scope_vals);
+        let limit_idx = values.len() + 1;
+        values.push(SqlValue::Integer(limit as i64));
+
+        let sql = format!(
             "SELECT record_id, record_kind, bm25(fts_memories) AS rank_score
              FROM fts_memories
              WHERE fts_memories MATCH ?1
-               AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')
+               AND {scope_clause}
              ORDER BY rank_score ASC
-             LIMIT ?4",
-        )?;
-        let rows = stmt.query_map(params![fts_expr, exact, pattern, limit as i64], |row| {
+             LIMIT ?{limit_idx}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
             let record_id: String = row.get(0)?;
             let kind_raw: String = row.get(1)?;
             let bm25_val: f64 = row.get(2)?;
@@ -186,20 +236,34 @@ impl MemoryStore {
         case_sensitive: bool,
         limit: usize,
     ) -> Result<Vec<MemoryEvent>> {
+        self.grep_literal_multi(
+            pattern,
+            std::slice::from_ref(scope_uri),
+            case_sensitive,
+            limit,
+        )
+    }
+
+    pub fn grep_literal_multi(
+        &self,
+        pattern: &str,
+        scopes: &[ScopeUri],
+        case_sensitive: bool,
+        limit: usize,
+    ) -> Result<Vec<MemoryEvent>> {
         let trimmed = pattern.trim();
-        if trimmed.is_empty() || limit == 0 {
+        if trimmed.is_empty() || scopes.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let (exact, scope_like) = scope_params(scope_uri);
-        let mut stmt = self.conn.prepare(
-            "SELECT seq_no, id, session_id, scope_uri, author_id, content_raw,
-                    occurred_at, ingested_at, sha256, verification_status,
-                    consolidated_at, token_estimate
+        let (scope_clause, values) = build_scopes_clause(scopes, 1);
+        let sql = format!(
+            "SELECT {EVENT_SELECT_COLS}
              FROM memory_events
-             WHERE scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\'
-             ORDER BY occurred_at DESC, seq_no DESC",
-        )?;
-        let rows = stmt.query_map(params![exact, scope_like], row_to_event)?;
+             WHERE {scope_clause}
+             ORDER BY occurred_at DESC, seq_no DESC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), row_to_event)?;
         let mut matched = Vec::new();
         for row in rows {
             let evt = row?;

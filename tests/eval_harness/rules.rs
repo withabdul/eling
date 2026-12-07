@@ -1,7 +1,8 @@
 use tempfile::tempdir;
 
 use eling::core::domain::{
-    CandidateKind, ItemType, NewEvent, NewMemoryItem, RecallQuery, ScopeUri, VerificationStatus,
+    ActorRole, CandidateKind, ItemType, NewEvent, NewMemoryItem, RecallQuery, ScopeUri,
+    VerificationStatus,
 };
 use eling::core::error::Result;
 use eling::core::fast_path::{execute_fast_path, FastPathOutcome};
@@ -62,6 +63,7 @@ fn eval_bridge_rule_probes_ra_plus_ra_minus_pi_s() -> Result<()> {
         session_id: "s2".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Editor theme setup notes for onboarding".to_string(),
         occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
@@ -106,6 +108,7 @@ fn eval_unlearning_zero_residual_recall() -> Result<()> {
         session_id: "s1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Temporary OMEGA-SECRET-9942 token for staging".to_string(),
         occurred_at: Some("2026-12-06T07:00:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -122,6 +125,7 @@ fn eval_unlearning_zero_residual_recall() -> Result<()> {
     let derived_item = store.insert_item(NewMemoryItem {
         item_type: ItemType::EpisodicNote,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "Staging deployment uses the temporary staging credential".to_string(),
         source_event_ids: vec![secret_evt.id],
         valid_from: Some("2026-12-06T07:01:00Z".to_string()),

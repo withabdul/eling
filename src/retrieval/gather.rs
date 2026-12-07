@@ -36,28 +36,27 @@ impl<'a> HybridRetriever<'a> {
     pub(super) fn gather_signals(
         &self,
         query: &RecallQuery,
+        scopes: &[ScopeUri],
         candidate_pool: usize,
         prefer_user_chunks: bool,
     ) -> Result<GatheredSignals> {
         let fts_doc_hits = self
             .store
-            .search_fts(&query.text, &query.scope_uri, candidate_pool)?;
-        let fts_chunk_hits = self.store.search_fts_chunks(
+            .search_fts_multi(&query.text, scopes, candidate_pool)?;
+        let fts_chunk_hits = self.store.search_fts_chunks_multi(
             &query.text,
-            &query.scope_uri,
+            scopes,
             candidate_pool,
             prefer_user_chunks,
         )?;
         let fts_phrase_hits =
             self.store
-                .search_fts_phrases(&query.text, &query.scope_uri, candidate_pool)?;
+                .search_fts_phrases_multi(&query.text, scopes, candidate_pool)?;
 
         let query_vector = self.embedder.embed_query(&query.text)?;
         let (vec_index, vec_doc_hits, vec_chunk_hits) = match query_vector {
             Some(ref qvec) => {
-                let index = self
-                    .store
-                    .load_scoped_vectors(&query.scope_uri, qvec.len())?;
+                let index = self.store.load_scoped_vectors_multi(scopes, qvec.len())?;
                 let docs = index.search_docs(qvec, candidate_pool);
                 let chunks = index.search_chunks(qvec, candidate_pool, prefer_user_chunks);
                 (Some(index), docs, chunks)
@@ -67,7 +66,7 @@ impl<'a> HybridRetriever<'a> {
 
         let entity_hits =
             self.store
-                .search_by_entities(&query.text, &query.scope_uri, candidate_pool)?;
+                .search_by_entities_multi(&query.text, scopes, candidate_pool)?;
 
         let mut signals: HashMap<(String, CandidateKind), CandidateSignals> = HashMap::new();
 
@@ -102,16 +101,16 @@ impl<'a> HybridRetriever<'a> {
             if let Some(expanded) = expand_query_terms(&query.text) {
                 for (id, kind, score) in
                     self.store
-                        .search_fts(&expanded, &query.scope_uri, candidate_pool)?
+                        .search_fts_multi(&expanded, scopes, candidate_pool)?
                 {
                     let entry = signals.entry((id, kind)).or_default();
                     if score > entry.sqe {
                         entry.sqe = score;
                     }
                 }
-                for (id, kind, max_s, _) in self.store.search_fts_chunks(
+                for (id, kind, max_s, _) in self.store.search_fts_chunks_multi(
                     &expanded,
-                    &query.scope_uri,
+                    scopes,
                     candidate_pool,
                     prefer_user_chunks,
                 )? {
@@ -124,12 +123,9 @@ impl<'a> HybridRetriever<'a> {
         }
 
         if fts_doc_hits.is_empty() && fts_chunk_hits.is_empty() && query.text.trim().len() >= 3 {
-            let literal_hits = self.store.grep_literal(
-                &query.text,
-                &query.scope_uri,
-                false,
-                query.limit.max(4),
-            )?;
+            let literal_hits =
+                self.store
+                    .grep_literal_multi(&query.text, scopes, false, query.limit.max(4))?;
             for (rank, evt) in literal_hits.iter().enumerate() {
                 signals
                     .entry((evt.id.clone(), CandidateKind::RawEvent))
@@ -143,7 +139,7 @@ impl<'a> HybridRetriever<'a> {
             let facet_vec_index = vec_index.as_ref().filter(|_| has_dense);
             self.accumulate_facet_signals(
                 &facets,
-                &query.scope_uri,
+                scopes,
                 candidate_pool,
                 facet_vec_index,
                 prefer_user_chunks,
@@ -162,7 +158,7 @@ impl<'a> HybridRetriever<'a> {
     fn accumulate_facet_signals(
         &self,
         facets: &[String],
-        scope_uri: &ScopeUri,
+        scopes: &[ScopeUri],
         candidate_pool: usize,
         vec_index: Option<&ScopedVectorIndex>,
         prefer_user_chunks: bool,
@@ -173,18 +169,21 @@ impl<'a> HybridRetriever<'a> {
             let mut sub_signals: HashMap<(String, CandidateKind), CandidateSignals> =
                 HashMap::new();
 
-            for (id, kind, score) in self.store.search_fts(facet, scope_uri, sub_limit)? {
+            for (id, kind, score) in self.store.search_fts_multi(facet, scopes, sub_limit)? {
                 sub_signals.entry((id, kind)).or_default().fts_doc = score;
             }
             for (id, kind, max_s, top2_s) in
                 self.store
-                    .search_fts_chunks(facet, scope_uri, sub_limit, prefer_user_chunks)?
+                    .search_fts_chunks_multi(facet, scopes, sub_limit, prefer_user_chunks)?
             {
                 let e = sub_signals.entry((id, kind)).or_default();
                 e.fts_chunk_max = max_s;
                 e.fts_chunk_top2 = top2_s;
             }
-            for (id, kind, score) in self.store.search_fts_phrases(facet, scope_uri, sub_limit)? {
+            for (id, kind, score) in self
+                .store
+                .search_fts_phrases_multi(facet, scopes, sub_limit)?
+            {
                 sub_signals.entry((id, kind)).or_default().fts_phrase = score;
             }
 

@@ -22,6 +22,7 @@ fn hierarchical_scope_matches_children_without_leaking_siblings() -> Result<()> 
             session_id: "s1".to_string(),
             scope_uri: scope.clone(),
             author_id: "user".to_string(),
+            actor_role: ActorRole::User,
             content_raw: content.to_string(),
             occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
             verification_status: VerificationStatus::Unverified,
@@ -68,6 +69,7 @@ fn forget_matching_cleans_up_orphaned_entities() -> Result<()> {
     let item = store.insert_item(NewMemoryItem {
         item_type: ItemType::SemanticFact,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "SecretVault stores temporary API key".to_string(),
         source_event_ids: vec![],
         valid_from: None,
@@ -101,6 +103,7 @@ fn list_all_active_standing_rules_includes_org_and_personal_scopes() -> Result<(
     store.insert_item(NewMemoryItem {
         item_type: ItemType::StandingRule,
         scope_uri: personal,
+        author_id: "me".to_string(),
         content: "Personal project rule".to_string(),
         source_event_ids: vec![],
         valid_from: None,
@@ -112,6 +115,7 @@ fn list_all_active_standing_rules_includes_org_and_personal_scopes() -> Result<(
     store.insert_item(NewMemoryItem {
         item_type: ItemType::StandingRule,
         scope_uri: org,
+        author_id: "me".to_string(),
         content: "Org core project rule".to_string(),
         source_event_ids: vec![],
         valid_from: None,
@@ -123,5 +127,72 @@ fn list_all_active_standing_rules_includes_org_and_personal_scopes() -> Result<(
 
     let all = store.list_all_active_standing_rules(50)?;
     assert_eq!(all.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn migrate_schema_upgrades_v1_database_and_backfills_actor_role() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("v1.db");
+    {
+        let conn = Connection::open(&db_path)?;
+        conn.execute_batch(
+            "CREATE TABLE memory_events (
+                seq_no INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT UNIQUE NOT NULL,
+                session_id TEXT NOT NULL,
+                scope_uri TEXT NOT NULL,
+                author_id TEXT NOT NULL,
+                content_raw TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                ingested_at TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                verification_status TEXT NOT NULL,
+                consolidated_at TEXT,
+                token_estimate INTEGER NOT NULL DEFAULT 0,
+                idempotency_key TEXT UNIQUE
+             );
+             CREATE TABLE memory_items (
+                id TEXT PRIMARY KEY,
+                item_type TEXT NOT NULL,
+                scope_uri TEXT NOT NULL,
+                content TEXT NOT NULL,
+                source_event_ids TEXT NOT NULL,
+                valid_from TEXT NOT NULL,
+                valid_to TEXT,
+                status TEXT NOT NULL,
+                supersedes_id TEXT,
+                confidence REAL NOT NULL,
+                reinforcement_count INTEGER NOT NULL DEFAULT 0,
+                last_accessed_at TEXT,
+                created_at TEXT NOT NULL,
+                verification_status TEXT NOT NULL
+             );
+             INSERT INTO memory_events (
+                id, session_id, scope_uri, author_id, content_raw,
+                occurred_at, ingested_at, sha256, verification_status, token_estimate
+             ) VALUES (
+                'evt_v1', 's1', 'user:me/proj:eling', 'assistant', 'Legacy assistant reply',
+                '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 'deadbeef', 'unverified', 5
+             );
+             INSERT INTO memory_items (
+                id, item_type, scope_uri, content, source_event_ids,
+                valid_from, valid_to, status, supersedes_id, confidence,
+                reinforcement_count, last_accessed_at, created_at, verification_status
+             ) VALUES (
+                'itm_v1', 'standing_rule', 'user:me/proj:eling', 'Legacy rule', '[\"evt_v1\"]',
+                '2026-12-01T00:00:00Z', NULL, 'active', NULL, 1.0,
+                0, NULL, '2026-12-01T00:00:00Z', 'user_confirmed'
+             );",
+        )?;
+    }
+
+    let store = MemoryStore::open(&db_path)?;
+    let evt = store.get_event("evt_v1")?.expect("migrated event exists");
+    assert_eq!(evt.actor_role, ActorRole::Assistant);
+    assert_eq!(evt.author_id, "assistant");
+
+    let item = store.get_item("itm_v1")?.expect("migrated item exists");
+    assert_eq!(item.author_id, "me");
     Ok(())
 }

@@ -1,9 +1,9 @@
-use rusqlite::params;
+use rusqlite::{params, params_from_iter, types::Value as SqlValue};
 use std::collections::{HashMap, HashSet};
 
 use crate::core::domain::{CandidateKind, ScopeUri};
 use crate::core::error::Result;
-use crate::store::{scope_params, MemoryStore};
+use crate::store::{build_scopes_clause, MemoryStore};
 
 use super::query::is_retrieval_stopword;
 
@@ -14,7 +14,16 @@ impl MemoryStore {
         scope_uri: &ScopeUri,
         limit: usize,
     ) -> Result<Vec<(String, CandidateKind, f64)>> {
-        if limit == 0 {
+        self.search_by_entities_multi(query, std::slice::from_ref(scope_uri), limit)
+    }
+
+    pub fn search_by_entities_multi(
+        &self,
+        query: &str,
+        scopes: &[ScopeUri],
+        limit: usize,
+    ) -> Result<Vec<(String, CandidateKind, f64)>> {
+        if scopes.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
         let query_tokens: Vec<String> = query
@@ -26,14 +35,15 @@ impl MemoryStore {
             return Ok(Vec::new());
         }
 
-        let (exact, pattern) = scope_params(scope_uri);
+        let (ent_scope_clause, ent_scope_vals) = build_scopes_clause(scopes, 1);
         let mut matched_entities: Vec<String> = Vec::new();
         {
-            let mut stmt = self.conn.prepare(
+            let sql = format!(
                 "SELECT id, name FROM memory_entities
-                 WHERE scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\'",
-            )?;
-            let rows = stmt.query_map(params![exact, pattern], |row| {
+                 WHERE {ent_scope_clause}"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(ent_scope_vals.iter()), |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?;
             for row in rows {
@@ -52,19 +62,24 @@ impl MemoryStore {
             return Ok(Vec::new());
         }
 
+        let (link_scope_clause, link_scope_vals) = build_scopes_clause(scopes, 2);
+        let link_sql = format!(
+            "SELECT source_id FROM memory_links
+             WHERE target_id = ?1
+               AND relation = 'mentions'
+               AND {link_scope_clause}"
+        );
+
         let mut item_scores: HashMap<String, f64> = HashMap::new();
         let mut one_hop_items: Vec<String> = Vec::new();
         {
-            let mut stmt = self.conn.prepare(
-                "SELECT source_id FROM memory_links
-                 WHERE target_id = ?1
-                   AND relation = 'mentions'
-                   AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')",
-            )?;
+            let mut stmt = self.conn.prepare(&link_sql)?;
             for ent_id in &matched_entities {
-                let rows = stmt.query_map(params![ent_id, exact, pattern], |row| {
-                    row.get::<_, String>(0)
-                })?;
+                let mut bind = Vec::with_capacity(1 + link_scope_vals.len());
+                bind.push(SqlValue::Text(ent_id.clone()));
+                bind.extend(link_scope_vals.iter().cloned());
+                let rows =
+                    stmt.query_map(params_from_iter(bind.iter()), |row| row.get::<_, String>(0))?;
                 for row in rows {
                     let item_id = row?;
                     if !item_scores.contains_key(&item_id) {
@@ -94,16 +109,13 @@ impl MemoryStore {
         }
 
         if !bridge_entities.is_empty() {
-            let mut stmt = self.conn.prepare(
-                "SELECT source_id FROM memory_links
-                 WHERE target_id = ?1
-                   AND relation = 'mentions'
-                   AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')",
-            )?;
+            let mut stmt = self.conn.prepare(&link_sql)?;
             for ent_id in bridge_entities.into_iter().take(16) {
-                let rows = stmt.query_map(params![ent_id, exact, pattern], |row| {
-                    row.get::<_, String>(0)
-                })?;
+                let mut bind = Vec::with_capacity(1 + link_scope_vals.len());
+                bind.push(SqlValue::Text(ent_id));
+                bind.extend(link_scope_vals.iter().cloned());
+                let rows =
+                    stmt.query_map(params_from_iter(bind.iter()), |row| row.get::<_, String>(0))?;
                 for row in rows {
                     let item_id = row?;
                     *item_scores.entry(item_id).or_insert(0.0) += 0.45;

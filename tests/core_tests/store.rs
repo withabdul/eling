@@ -1,7 +1,7 @@
 use tempfile::tempdir;
 
 use eling::core::domain::{
-    ItemStatus, ItemType, NewEvent, NewMemoryItem, ScopeUri, VerificationStatus,
+    ActorRole, ItemStatus, ItemType, NewEvent, NewMemoryItem, ScopeUri, VerificationStatus,
 };
 use eling::core::error::Result;
 use eling::core::fast_path::{
@@ -18,6 +18,7 @@ fn store_appends_verbatim_events_with_sha256_and_idempotency() -> Result<()> {
         session_id: "sess-1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Use SQLite WAL mode for local persistence.".to_string(),
         occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
@@ -28,6 +29,7 @@ fn store_appends_verbatim_events_with_sha256_and_idempotency() -> Result<()> {
         session_id: "sess-1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Use SQLite WAL mode for local persistence.".to_string(),
         occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
@@ -51,6 +53,7 @@ fn store_enforces_verifier_gate_on_procedural_skills() -> Result<()> {
     let unverified = store.insert_item(NewMemoryItem {
         item_type: ItemType::ProceduralSkill,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "Run cargo test with --all-targets".to_string(),
         source_event_ids: vec![],
         valid_from: None,
@@ -64,6 +67,7 @@ fn store_enforces_verifier_gate_on_procedural_skills() -> Result<()> {
     let verified = store.insert_item(NewMemoryItem {
         item_type: ItemType::ProceduralSkill,
         scope_uri: scope,
+        author_id: "me".to_string(),
         content: "Run cargo test with --all-targets".to_string(),
         source_event_ids: vec![],
         valid_from: None,
@@ -85,6 +89,7 @@ fn store_resolves_supersedes_chain_and_repairs_stale_lineage() -> Result<()> {
         session_id: "s1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Our API port is 8080".to_string(),
         occurred_at: Some("2026-12-01T10:00:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -94,6 +99,7 @@ fn store_resolves_supersedes_chain_and_repairs_stale_lineage() -> Result<()> {
     let old_fact = store.insert_item(NewMemoryItem {
         item_type: ItemType::SemanticFact,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "API port is 8080".to_string(),
         source_event_ids: vec![evt_old.id.clone()],
         valid_from: Some("2026-12-01T10:00:00Z".to_string()),
@@ -106,6 +112,7 @@ fn store_resolves_supersedes_chain_and_repairs_stale_lineage() -> Result<()> {
     let derived_note = store.insert_item(NewMemoryItem {
         item_type: ItemType::EpisodicNote,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "Configure nginx upstream to localhost:8080".to_string(),
         source_event_ids: vec![evt_old.id.clone()],
         valid_from: Some("2026-12-01T10:05:00Z".to_string()),
@@ -118,6 +125,7 @@ fn store_resolves_supersedes_chain_and_repairs_stale_lineage() -> Result<()> {
     let new_fact = store.insert_item(NewMemoryItem {
         item_type: ItemType::SemanticFact,
         scope_uri: scope,
+        author_id: "me".to_string(),
         content: "API port is 9090".to_string(),
         source_event_ids: vec![],
         valid_from: Some("2026-12-05T10:00:00Z".to_string()),
@@ -194,5 +202,63 @@ fn fast_path_handles_multilingual_remember_forget_and_preserves_other_scopes() -
     let updated_rules = std::fs::read_to_string(&rules_path)?;
     assert!(!updated_rules.contains("GitHub CI"));
     assert!(updated_rules.contains("Always sign release artifacts with Sigstore"));
+    Ok(())
+}
+
+#[test]
+fn store_imports_legacy_plugin_db_with_scope_rewrite_and_idempotent_dedupe() -> Result<()> {
+    let dir = tempdir()?;
+    let legacy_path = dir.path().join("legacy.db");
+    let central_path = dir.path().join("central.db");
+
+    {
+        let legacy = MemoryStore::open(&legacy_path)?;
+        let legacy_scope = ScopeUri::parse("user:me/proj:eling")?;
+        let evt = legacy.append_event(NewEvent {
+            session_id: "s-leg".to_string(),
+            scope_uri: legacy_scope.clone(),
+            author_id: "abdul".to_string(),
+            actor_role: ActorRole::User,
+            content_raw: "Legacy plugin note before centralization".to_string(),
+            occurred_at: Some("2026-12-01T08:00:00Z".to_string()),
+            verification_status: VerificationStatus::UserConfirmed,
+            idempotency_key: Some("leg-1".to_string()),
+        })?;
+        legacy.insert_item(NewMemoryItem {
+            item_type: ItemType::StandingRule,
+            scope_uri: legacy_scope,
+            author_id: "abdul".to_string(),
+            content: "Always use bun runtime".to_string(),
+            source_event_ids: vec![evt.id],
+            valid_from: Some("2026-12-01T08:00:00Z".to_string()),
+            valid_to: None,
+            supersedes_id: None,
+            confidence: 1.0,
+            verification_status: VerificationStatus::UserConfirmed,
+        })?;
+    }
+
+    let central = MemoryStore::open(&central_path)?;
+    let first_import = central.import_from_db(&legacy_path, true)?;
+    assert_eq!(first_import.imported_events, 1);
+    assert_eq!(first_import.imported_items, 1);
+
+    let second_import = central.import_from_db(&legacy_path, true)?;
+    assert_eq!(second_import.imported_events, 0);
+    assert_eq!(second_import.skipped_events, 1);
+    assert_eq!(second_import.imported_items, 0);
+    assert_eq!(second_import.skipped_items, 1);
+
+    let personal = ScopeUri::for_space("personal", "eling");
+    let events = central.timeline(&personal, None, None, 10)?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].author_id, "abdul");
+
+    let scopes = central.list_scopes()?;
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes[0].scope_uri, personal);
+    assert_eq!(scopes[0].space.as_deref(), Some("personal"));
+    assert_eq!(scopes[0].event_count, 1);
+    assert_eq!(scopes[0].item_count, 1);
     Ok(())
 }

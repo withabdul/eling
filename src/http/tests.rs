@@ -1,4 +1,4 @@
-use crate::core::domain::{ItemType, MemoryEvent, ScopeUri, VerificationStatus};
+use crate::core::domain::{ActorRole, ItemType, MemoryEvent, ScopeUri, VerificationStatus};
 use crate::core::error::Result;
 
 use super::embedder::{resolve_sleep_embed_timeout_ms, Embedder, OllamaEmbedder, OpenAiEmbedder};
@@ -99,6 +99,7 @@ fn sample_event() -> MemoryEvent {
         session_id: "s1".to_string(),
         scope_uri: ScopeUri::default_personal("eling"),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "We switched to Rust for the local SQLite memory engine".to_string(),
         occurred_at: "2026-12-06T08:00:00Z".to_string(),
         ingested_at: "2026-12-06T08:00:00Z".to_string(),

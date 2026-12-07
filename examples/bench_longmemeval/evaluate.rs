@@ -3,7 +3,8 @@ use std::time::Instant;
 
 use eling::core::chunking::chunk_event_for_embedding;
 use eling::core::domain::{
-    sha256_hex, CandidateKind, NewEvent, RecallQuery, ScopeUri, ScoredCandidate, VerificationStatus,
+    sha256_hex, ActorRole, CandidateKind, NewEvent, RecallQuery, ScopeUri, ScoredCandidate,
+    VerificationStatus,
 };
 use eling::core::error::Result;
 use eling::http::embedder::{format_embedding_gemma_titled_document, Embedder};
@@ -49,6 +50,7 @@ pub(crate) fn evaluate_case(
             session_id: session_id.clone(),
             scope_uri: scope.clone(),
             author_id: "session".to_string(),
+            actor_role: ActorRole::User,
             content_raw: content.clone(),
             occurred_at: date_iso.clone(),
             verification_status: VerificationStatus::Unverified,

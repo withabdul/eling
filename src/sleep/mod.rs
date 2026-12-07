@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use crate::core::chunking::chunk_event_for_embedding;
 use crate::core::domain::{
-    now_iso8601, CandidateKind, ItemType, MemoryEvent, NewMemoryItem, RelationKind, ScopeUri,
-    VerificationStatus,
+    now_iso8601, ActorRole, CandidateKind, ItemType, MemoryEvent, NewMemoryItem, RelationKind,
+    ScopeUri, VerificationStatus,
 };
 use crate::core::error::Result;
 use crate::core::fast_path::sync_standing_rules_file;
@@ -135,7 +135,11 @@ impl<'a> SleepConsolidator<'a> {
                 events.iter().map(|e| (e.id.clone(), e)).collect();
             let admitted: Vec<MemoryEvent> = events
                 .iter()
-                .filter(|e| e.author_id != "tool_error" && passes_admission_gate(&e.content_raw))
+                .filter(|e| {
+                    e.actor_role != ActorRole::ToolError
+                        && e.author_id != "tool_error"
+                        && passes_admission_gate(&e.content_raw)
+                })
                 .cloned()
                 .collect();
 
@@ -185,9 +189,13 @@ impl<'a> SleepConsolidator<'a> {
                     None => Vec::new(),
                 };
 
+                let author_id = primary_event
+                    .map(|e| e.author_id.clone())
+                    .unwrap_or_else(|| "me".to_string());
                 let inserted = self.store.insert_item(NewMemoryItem {
                     item_type,
                     scope_uri: scope_uri.clone(),
+                    author_id,
                     content: candidate.content,
                     source_event_ids: candidate.source_event_ids,
                     valid_from: candidate
@@ -286,10 +294,11 @@ impl<'a> SleepConsolidator<'a> {
                             }
                         }
                         if *kind == CandidateKind::RawEvent {
-                            let is_user_author = self
-                                .store
-                                .get_event(record_id)?
-                                .is_some_and(|e| e.author_id.eq_ignore_ascii_case("user"));
+                            let is_user_author =
+                                self.store.get_event(record_id)?.is_some_and(|e| {
+                                    e.actor_role == ActorRole::User
+                                        && !e.author_id.eq_ignore_ascii_case("session")
+                                });
                             let chunks = chunk_event_for_embedding(raw_content);
                             if chunks.len() > 1 {
                                 let chunk_inputs: Vec<String> = chunks

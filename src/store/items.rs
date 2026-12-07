@@ -1,4 +1,4 @@
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, OptionalExtension};
 use uuid::Uuid;
 
 use crate::core::domain::{
@@ -6,7 +6,10 @@ use crate::core::domain::{
     NewMemoryItem, RelationKind, ScopeUri,
 };
 use crate::core::error::{ElingError, Result};
-use crate::store::{parse_scope_column, row_to_item, scope_params, MemoryStore};
+use crate::store::{
+    build_scopes_clause, parse_scope_column, row_to_item, scope_params, MemoryStore,
+    ITEM_SELECT_COLS,
+};
 
 impl MemoryStore {
     pub fn insert_item(&self, input: NewMemoryItem) -> Result<MemoryItem> {
@@ -29,6 +32,11 @@ impl MemoryStore {
         let created_at = now_iso8601();
         let valid_from = input.valid_from.unwrap_or_else(|| created_at.clone());
         let source_json = serde_json::to_string(&input.source_event_ids)?;
+        let author_id = if input.author_id.trim().is_empty() {
+            "me".to_string()
+        } else {
+            input.author_id.trim().to_string()
+        };
 
         let tx = self.conn.unchecked_transaction()?;
         if let Some(ref old_id) = input.supersedes_id {
@@ -55,14 +63,15 @@ impl MemoryStore {
 
         tx.execute(
             "INSERT INTO memory_items (
-                id, item_type, scope_uri, content, source_event_ids,
+                id, item_type, scope_uri, author_id, content, source_event_ids,
                 valid_from, valid_to, status, supersedes_id, confidence,
                 reinforcement_count, last_accessed_at, created_at, verification_status
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, NULL, ?11, ?12)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, NULL, ?12, ?13)",
             params![
                 id,
                 input.item_type.as_str(),
                 input.scope_uri.as_str(),
+                author_id,
                 input.content,
                 source_json,
                 valid_from,
@@ -91,6 +100,7 @@ impl MemoryStore {
             id,
             item_type: input.item_type,
             scope_uri: input.scope_uri,
+            author_id,
             content: input.content,
             source_event_ids: input.source_event_ids,
             valid_from,
@@ -106,15 +116,9 @@ impl MemoryStore {
     }
 
     pub fn get_item(&self, id: &str) -> Result<Option<MemoryItem>> {
+        let sql = format!("SELECT {ITEM_SELECT_COLS} FROM memory_items WHERE id = ?1");
         self.conn
-            .query_row(
-                "SELECT id, item_type, scope_uri, content, source_event_ids,
-                        valid_from, valid_to, status, supersedes_id, confidence,
-                        reinforcement_count, last_accessed_at, created_at, verification_status
-                 FROM memory_items WHERE id = ?1",
-                params![id],
-                row_to_item,
-            )
+            .query_row(&sql, params![id], row_to_item)
             .optional()
             .map_err(Into::into)
     }
@@ -153,22 +157,34 @@ impl MemoryStore {
         scope_uri: &ScopeUri,
         max_items: usize,
     ) -> Result<Vec<MemoryItem>> {
-        let (exact, pattern) = scope_params(scope_uri);
-        let mut stmt = self.conn.prepare(
-            "SELECT id, item_type, scope_uri, content, source_event_ids,
-                    valid_from, valid_to, status, supersedes_id, confidence,
-                    reinforcement_count, last_accessed_at, created_at, verification_status
+        self.list_active_standing_rules_multi(std::slice::from_ref(scope_uri), max_items)
+    }
+
+    pub fn list_active_standing_rules_multi(
+        &self,
+        scopes: &[ScopeUri],
+        max_items: usize,
+    ) -> Result<Vec<MemoryItem>> {
+        if scopes.is_empty() || max_items == 0 {
+            return Ok(Vec::new());
+        }
+        let (scope_clause, mut values) = build_scopes_clause(scopes, 1);
+        let limit_idx = values.len() + 1;
+        values.push(SqlValue::Integer(max_items as i64));
+        let sql = format!(
+            "SELECT {ITEM_SELECT_COLS}
              FROM memory_items
              WHERE status = 'active'
                AND item_type IN ('standing_rule', 'preference')
-               AND (scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\')
+               AND {scope_clause}
              ORDER BY
                CASE item_type WHEN 'standing_rule' THEN 0 ELSE 1 END ASC,
                reinforcement_count DESC,
                created_at DESC
-             LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(params![exact, pattern, max_items as i64], row_to_item)?;
+             LIMIT ?{limit_idx}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), row_to_item)?;
         let mut items = Vec::new();
         for row in rows {
             items.push(row?);
@@ -177,10 +193,8 @@ impl MemoryStore {
     }
 
     pub fn list_all_active_standing_rules(&self, max_items: usize) -> Result<Vec<MemoryItem>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, item_type, scope_uri, content, source_event_ids,
-                    valid_from, valid_to, status, supersedes_id, confidence,
-                    reinforcement_count, last_accessed_at, created_at, verification_status
+        let sql = format!(
+            "SELECT {ITEM_SELECT_COLS}
              FROM memory_items
              WHERE status = 'active'
                AND item_type IN ('standing_rule', 'preference')
@@ -188,8 +202,9 @@ impl MemoryStore {
                CASE item_type WHEN 'standing_rule' THEN 0 ELSE 1 END ASC,
                reinforcement_count DESC,
                created_at DESC
-             LIMIT ?1",
-        )?;
+             LIMIT ?1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![max_items as i64], row_to_item)?;
         let mut items = Vec::new();
         for row in rows {
@@ -205,17 +220,16 @@ impl MemoryStore {
         limit: usize,
     ) -> Result<Vec<MemoryItem>> {
         let (exact, pattern) = scope_params(scope_uri);
-        let mut stmt = self.conn.prepare(
-            "SELECT id, item_type, scope_uri, content, source_event_ids,
-                    valid_from, valid_to, status, supersedes_id, confidence,
-                    reinforcement_count, last_accessed_at, created_at, verification_status
+        let sql = format!(
+            "SELECT {ITEM_SELECT_COLS}
              FROM memory_items
              WHERE status = 'active'
                AND item_type = ?1
                AND (scope_uri = ?2 OR scope_uri LIKE ?3 ESCAPE '\\')
              ORDER BY created_at DESC
-             LIMIT ?4",
-        )?;
+             LIMIT ?4"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(
             params![item_type.as_str(), exact, pattern, limit as i64],
             row_to_item,
@@ -377,16 +391,15 @@ impl MemoryStore {
         item_type: ItemType,
         limit: usize,
     ) -> Result<Vec<MemoryItem>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, item_type, scope_uri, content, source_event_ids,
-                    valid_from, valid_to, status, supersedes_id, confidence,
-                    reinforcement_count, last_accessed_at, created_at, verification_status
+        let sql = format!(
+            "SELECT {ITEM_SELECT_COLS}
              FROM memory_items
              WHERE status = 'active'
                AND item_type = ?1
              ORDER BY created_at ASC
-             LIMIT ?2",
-        )?;
+             LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![item_type.as_str(), limit as i64], row_to_item)?;
         let mut items = Vec::new();
         for row in rows {

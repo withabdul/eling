@@ -7,6 +7,7 @@ fn session_start_returns_empty_object_without_spawning_when_disabled() -> Result
         session_id: "s1".to_string(),
         scope_uri: ScopeUri::default_personal("eling"),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Pending unconsolidated memory event".to_string(),
         occurred_at: None,
         verification_status: VerificationStatus::Unverified,

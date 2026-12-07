@@ -5,7 +5,9 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
-use crate::core::domain::{ItemType, NewEvent, RecallQuery, ScopeUri, VerificationStatus};
+use crate::core::domain::{
+    ActorRole, ItemType, NewEvent, RecallQuery, ScopeUri, VerificationStatus,
+};
 use crate::core::error::Result;
 use crate::core::fast_path::{store_remembered_item, sync_standing_rules_file, RememberRequest};
 use crate::hooks::system_pid_alive;
@@ -44,6 +46,8 @@ pub struct McpServer<'a> {
     store: &'a MemoryStore,
     embedder: &'a dyn Embedder,
     default_scope: ScopeUri,
+    default_read_scopes: Vec<ScopeUri>,
+    default_author: String,
     rules_md_path: Option<&'a Path>,
 }
 
@@ -54,12 +58,31 @@ impl<'a> McpServer<'a> {
         default_scope: ScopeUri,
         rules_md_path: Option<&'a Path>,
     ) -> Self {
+        let default_read_scopes = vec![default_scope.clone()];
         Self {
             store,
             embedder,
             default_scope,
+            default_read_scopes,
+            default_author: "me".to_string(),
             rules_md_path,
         }
+    }
+
+    pub fn with_author(mut self, author: impl Into<String>) -> Self {
+        let raw = author.into();
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            self.default_author = trimmed.to_string();
+        }
+        self
+    }
+
+    pub fn with_read_scopes(mut self, scopes: Vec<ScopeUri>) -> Self {
+        if !scopes.is_empty() {
+            self.default_read_scopes = scopes;
+        }
+        self
     }
 
     pub fn serve_stdio<R: BufRead, W: Write>(&self, reader: R, mut writer: W) -> Result<()> {
@@ -186,10 +209,70 @@ impl<'a> McpServer<'a> {
     }
 
     fn parse_scope(&self, args: &Value) -> std::result::Result<ScopeUri, String> {
-        match args.get("scope_uri").and_then(Value::as_str) {
-            Some(raw) if !raw.trim().is_empty() => ScopeUri::parse(raw).map_err(|e| e.to_string()),
-            _ => Ok(self.default_scope.clone()),
+        if let Some(raw) = args
+            .get("scope_uri")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return ScopeUri::parse(raw).map_err(|e| e.to_string());
         }
+        if let Some(space) = args
+            .get("space")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let project = self.default_scope.project_name();
+            return match project {
+                Some(proj) if proj != "*" => Ok(ScopeUri::for_space(space, proj)),
+                _ => Ok(ScopeUri::space_wildcard(space)),
+            };
+        }
+        Ok(self.default_scope.clone())
+    }
+
+    fn parse_read_scopes(&self, args: &Value) -> std::result::Result<Vec<ScopeUri>, String> {
+        if let Some(arr) = args.get("read_scopes").and_then(Value::as_array) {
+            let mut parsed = Vec::new();
+            for entry in arr {
+                let Some(raw) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let scope = if raw.contains(':') {
+                    ScopeUri::parse(raw).map_err(|e| e.to_string())?
+                } else {
+                    match self.default_scope.project_name() {
+                        Some(proj) if proj != "*" => ScopeUri::for_space(raw, proj),
+                        _ => ScopeUri::space_wildcard(raw),
+                    }
+                };
+                if !parsed.contains(&scope) {
+                    parsed.push(scope);
+                }
+            }
+            if !parsed.is_empty() {
+                return Ok(parsed);
+            }
+        }
+        let has_explicit = args
+            .get("scope_uri")
+            .or_else(|| args.get("space"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if has_explicit {
+            return Ok(vec![self.parse_scope(args)?]);
+        }
+        Ok(self.default_read_scopes.clone())
+    }
+
+    fn parse_author_filter(args: &Value) -> Option<String> {
+        args.get("author_id")
+            .or_else(|| args.get("author"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
     }
 
     fn tool_memory_search(&self, args: &Value) -> std::result::Result<String, String> {
@@ -201,8 +284,14 @@ impl<'a> McpServer<'a> {
         if query_text.is_empty() {
             return Err("query parameter is required".to_string());
         }
-        let scope = self.parse_scope(args)?;
-        let mut query = RecallQuery::new(query_text, scope);
+        let read_scopes = self.parse_read_scopes(args)?;
+        let primary_scope = read_scopes
+            .first()
+            .cloned()
+            .unwrap_or_else(|| self.default_scope.clone());
+        let mut query = RecallQuery::new(query_text, primary_scope);
+        query.read_scopes = read_scopes;
+        query.author_filter = Self::parse_author_filter(args);
         if let Some(as_of) = args.get("as_of").and_then(Value::as_str) {
             query.as_of = Some(as_of.to_string());
         }
@@ -223,7 +312,8 @@ impl<'a> McpServer<'a> {
     }
 
     fn tool_memory_timeline(&self, args: &Value) -> std::result::Result<String, String> {
-        let scope = self.parse_scope(args)?;
+        let read_scopes = self.parse_read_scopes(args)?;
+        let author_filter = Self::parse_author_filter(args);
         let since = args.get("since").and_then(Value::as_str);
         let until = args.get("until").and_then(Value::as_str);
         let limit = args
@@ -233,7 +323,7 @@ impl<'a> McpServer<'a> {
             .unwrap_or(20);
         let events = self
             .store
-            .timeline(&scope, since, until, limit)
+            .timeline_multi(&read_scopes, author_filter.as_deref(), since, until, limit)
             .map_err(|e| e.to_string())?;
         if events.is_empty() {
             return Ok("No timeline events found.".to_string());
@@ -241,10 +331,11 @@ impl<'a> McpServer<'a> {
         let mut out = String::from("[MEMORY TIMELINE]\n");
         for e in events {
             out.push_str(&format!(
-                "- [{} | {} | {} | {}] {}\n",
+                "- [{} | {} | {} | {} | {}] {}\n",
                 e.occurred_at,
                 e.id,
                 e.author_id,
+                e.scope_uri.as_str(),
                 e.verification_status.as_str(),
                 e.content_raw.replace('\n', " ")
             ));
@@ -291,7 +382,7 @@ impl<'a> McpServer<'a> {
         if pattern.is_empty() {
             return Err("pattern parameter is required".to_string());
         }
-        let scope = self.parse_scope(args)?;
+        let read_scopes = self.parse_read_scopes(args)?;
         let case_sensitive = args
             .get("case_sensitive")
             .and_then(Value::as_bool)
@@ -303,7 +394,7 @@ impl<'a> McpServer<'a> {
             .unwrap_or(20);
         let events = self
             .store
-            .grep_literal(pattern, &scope, case_sensitive, limit)
+            .grep_literal_multi(pattern, &read_scopes, case_sensitive, limit)
             .map_err(|e| e.to_string())?;
         if events.is_empty() {
             return Ok("No literal memory matches found.".to_string());
@@ -333,12 +424,17 @@ impl<'a> McpServer<'a> {
         }
         let scope = self.parse_scope(args)?;
         let author = args
-            .get("author")
+            .get("author_id")
+            .or_else(|| args.get("author"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("user")
-            .to_string();
+            .map(ToString::to_string)
+            .unwrap_or_else(|| self.default_author.clone());
+        let actor_role = match args.get("role").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() => ActorRole::parse(raw),
+            _ => ActorRole::from_legacy_author(&author),
+        };
         let session_id = args
             .get("session_id")
             .and_then(Value::as_str)
@@ -368,6 +464,7 @@ impl<'a> McpServer<'a> {
                 session_id,
                 scope_uri: scope,
                 author_id: author,
+                actor_role,
                 content_raw: text.to_string(),
                 occurred_at,
                 verification_status,
@@ -402,6 +499,8 @@ impl<'a> McpServer<'a> {
             }
         };
         let scope = self.parse_scope(args)?;
+        let author_id =
+            Self::parse_author_filter(args).unwrap_or_else(|| self.default_author.clone());
         let session_id = args
             .get("session_id")
             .and_then(Value::as_str)
@@ -414,6 +513,7 @@ impl<'a> McpServer<'a> {
             RememberRequest {
                 scope_uri: &scope,
                 session_id,
+                author_id: &author_id,
                 raw_content: content,
                 item_content: content.to_string(),
                 item_type,

@@ -1,9 +1,9 @@
-use rusqlite::params;
+use rusqlite::{params, params_from_iter, types::Value as SqlValue};
 use std::collections::HashMap;
 
 use crate::core::domain::{normalize_vector, CandidateKind, ScopeUri};
 use crate::core::error::Result;
-use crate::store::{scope_params, MemoryStore};
+use crate::store::{build_scopes_clause, scope_params, MemoryStore};
 
 use super::update_top2;
 
@@ -82,26 +82,36 @@ impl MemoryStore {
         scope_uri: &ScopeUri,
         dims: usize,
     ) -> Result<ScopedVectorIndex> {
-        if dims == 0 {
+        self.load_scoped_vectors_multi(std::slice::from_ref(scope_uri), dims)
+    }
+
+    pub fn load_scoped_vectors_multi(
+        &self,
+        scopes: &[ScopeUri],
+        dims: usize,
+    ) -> Result<ScopedVectorIndex> {
+        if dims == 0 || scopes.is_empty() {
             return Ok(ScopedVectorIndex {
                 dims: 0,
                 doc_entries: Vec::new(),
                 chunk_entries: Vec::new(),
             });
         }
-        let (exact, pattern) = scope_params(scope_uri);
-        let dims_i64 = dims as i64;
+        let (scope_clause, mut values) = build_scopes_clause(scopes, 1);
+        let dims_idx = values.len() + 1;
+        values.push(SqlValue::Integer(dims as i64));
         let expected_bytes = dims * 4;
 
         let mut doc_entries = Vec::new();
         {
-            let mut stmt = self.conn.prepare(
+            let sql = format!(
                 "SELECT record_id, record_kind, vector
                  FROM memory_vectors
-                 WHERE (scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\')
-                   AND dims = ?3",
-            )?;
-            let rows = stmt.query_map(params![exact, pattern, dims_i64], |row| {
+                 WHERE {scope_clause}
+                   AND dims = ?{dims_idx}"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -125,13 +135,14 @@ impl MemoryStore {
 
         let mut chunk_entries = Vec::new();
         {
-            let mut stmt = self.conn.prepare(
+            let sql = format!(
                 "SELECT record_id, record_kind, is_user_chunk, vector
                  FROM memory_chunk_vectors
-                 WHERE (scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\')
-                   AND dims = ?3",
-            )?;
-            let rows = stmt.query_map(params![exact, pattern, dims_i64], |row| {
+                 WHERE {scope_clause}
+                   AND dims = ?{dims_idx}"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,

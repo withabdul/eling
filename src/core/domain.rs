@@ -32,20 +32,19 @@ impl ScopeUri {
         Ok(Self(trimmed.to_string()))
     }
 
+    pub fn for_space(space: &str, project_slug: &str) -> Self {
+        let final_space = sanitize_slug(space, "personal");
+        let final_slug = sanitize_slug(project_slug, "default");
+        Self(format!("space:{final_space}/proj:{final_slug}"))
+    }
+
+    pub fn space_wildcard(space: &str) -> Self {
+        let final_space = sanitize_slug(space, "personal");
+        Self(format!("space:{final_space}/proj:*"))
+    }
+
     pub fn default_personal(project_slug: &str) -> Self {
-        let sanitized: String = project_slug
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c.to_ascii_lowercase()
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        let slug = sanitized.trim_matches('-');
-        let final_slug = if slug.is_empty() { "default" } else { slug };
-        Self(format!("user:me/proj:{final_slug}"))
+        Self::for_space("personal", project_slug)
     }
 
     pub fn from_path_or_default(path: Option<&Path>) -> Self {
@@ -53,6 +52,32 @@ impl ScopeUri {
             return Self::default_personal(name);
         }
         Self::default_personal("default")
+    }
+
+    pub fn space_name(&self) -> Option<&str> {
+        let first = self.0.split('/').next()?;
+        let (key, val) = first.split_once(':')?;
+        if key == "space" {
+            Some(val)
+        } else if key == "user" && val == "me" {
+            Some("personal")
+        } else {
+            None
+        }
+    }
+
+    pub fn project_name(&self) -> Option<&str> {
+        self.0.split('/').find_map(|seg| seg.strip_prefix("proj:"))
+    }
+
+    pub fn rewrite_legacy_personal(&self) -> Self {
+        if let Some(rest) = self.0.strip_prefix("user:me/") {
+            Self(format!("space:personal/{rest}"))
+        } else if self.0 == "user:me" {
+            Self("space:personal".to_string())
+        } else {
+            self.clone()
+        }
     }
 
     pub fn as_str(&self) -> &str {
@@ -73,6 +98,25 @@ impl ScopeUri {
         } else {
             self.0 == target.0 || target.0.starts_with(&format!("{}/", self.0))
         }
+    }
+}
+
+pub fn sanitize_slug(raw: &str, fallback: &str) -> String {
+    let sanitized: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = sanitized.trim_matches('-');
+    if slug.is_empty() {
+        fallback.to_string()
+    } else {
+        slug.to_string()
     }
 }
 
@@ -244,6 +288,53 @@ impl RelationKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorRole {
+    #[default]
+    User,
+    Assistant,
+    Tool,
+    ToolError,
+    System,
+}
+
+impl ActorRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::Tool => "tool",
+            Self::ToolError => "tool_error",
+            Self::System => "system",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "assistant" | "model" | "agent" => Self::Assistant,
+            "tool" => Self::Tool,
+            "tool_error" => Self::ToolError,
+            "system" => Self::System,
+            _ => Self::User,
+        }
+    }
+
+    pub fn from_legacy_author(author: &str) -> Self {
+        match author.trim().to_ascii_lowercase().as_str() {
+            "assistant" | "model" | "agent" => Self::Assistant,
+            "tool" => Self::Tool,
+            "tool_error" => Self::ToolError,
+            "system" => Self::System,
+            _ => Self::User,
+        }
+    }
+}
+
+fn default_item_author_id() -> String {
+    "me".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryEvent {
     pub id: String,
@@ -251,6 +342,8 @@ pub struct MemoryEvent {
     pub session_id: String,
     pub scope_uri: ScopeUri,
     pub author_id: String,
+    #[serde(default)]
+    pub actor_role: ActorRole,
     pub content_raw: String,
     pub occurred_at: String,
     pub ingested_at: String,
@@ -265,6 +358,7 @@ pub struct NewEvent {
     pub session_id: String,
     pub scope_uri: ScopeUri,
     pub author_id: String,
+    pub actor_role: ActorRole,
     pub content_raw: String,
     pub occurred_at: Option<String>,
     pub verification_status: VerificationStatus,
@@ -276,6 +370,8 @@ pub struct MemoryItem {
     pub id: String,
     pub item_type: ItemType,
     pub scope_uri: ScopeUri,
+    #[serde(default = "default_item_author_id")]
+    pub author_id: String,
     pub content: String,
     pub source_event_ids: Vec<String>,
     pub valid_from: String,
@@ -293,6 +389,7 @@ pub struct MemoryItem {
 pub struct NewMemoryItem {
     pub item_type: ItemType,
     pub scope_uri: ScopeUri,
+    pub author_id: String,
     pub content: String,
     pub source_event_ids: Vec<String>,
     pub valid_from: Option<String>,
@@ -325,6 +422,8 @@ pub struct MemoryLink {
 pub struct RecallQuery {
     pub text: String,
     pub scope_uri: ScopeUri,
+    pub read_scopes: Vec<ScopeUri>,
+    pub author_filter: Option<String>,
     pub as_of: Option<String>,
     pub reference_time: Option<String>,
     pub limit: usize,
@@ -339,6 +438,8 @@ impl RecallQuery {
         Self {
             text: text.into(),
             scope_uri,
+            read_scopes: Vec::new(),
+            author_filter: None,
             as_of: None,
             reference_time: None,
             limit: 10,
@@ -347,6 +448,22 @@ impl RecallQuery {
             include_contested: true,
             conversation_id: None,
         }
+    }
+
+    pub fn effective_scopes(&self) -> Vec<ScopeUri> {
+        if self.read_scopes.is_empty() {
+            return vec![self.scope_uri.clone()];
+        }
+        let mut out = Vec::with_capacity(self.read_scopes.len());
+        for scope in &self.read_scopes {
+            if !out.contains(scope) {
+                out.push(scope.clone());
+            }
+        }
+        if out.is_empty() {
+            out.push(self.scope_uri.clone());
+        }
+        out
     }
 }
 
@@ -357,6 +474,8 @@ pub struct ScoredCandidate {
     pub item_type: Option<ItemType>,
     pub status: Option<ItemStatus>,
     pub author_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_uri: Option<ScopeUri>,
     pub content: String,
     pub occurred_at: String,
     pub score: f64,

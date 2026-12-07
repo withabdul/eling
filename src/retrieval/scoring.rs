@@ -55,6 +55,13 @@ pub(super) fn hydrate_candidates(
                 let Some(item) = store.get_item(id)? else {
                     continue;
                 };
+                if query
+                    .author_filter
+                    .as_deref()
+                    .is_some_and(|author| item.author_id != author)
+                {
+                    continue;
+                }
                 if !item.source_event_ids.is_empty()
                     && item
                         .source_event_ids
@@ -76,7 +83,8 @@ pub(super) fn hydrate_candidates(
                     kind: CandidateKind::CuratedItem,
                     item_type: Some(item.item_type),
                     status: Some(item.status),
-                    author_id: None,
+                    author_id: Some(item.author_id),
+                    scope_uri: Some(item.scope_uri),
                     content: item.content,
                     occurred_at: item.valid_from,
                     score: 0.0,
@@ -100,6 +108,13 @@ pub(super) fn hydrate_candidates(
                 let Some(evt) = store.get_event(id)? else {
                     continue;
                 };
+                if query
+                    .author_filter
+                    .as_deref()
+                    .is_some_and(|author| evt.author_id != author)
+                {
+                    continue;
+                }
                 if let Some(ref as_of) = query.as_of {
                     if evt.occurred_at.as_str() > as_of.as_str() {
                         continue;
@@ -112,6 +127,7 @@ pub(super) fn hydrate_candidates(
                     item_type: None,
                     status: None,
                     author_id: Some(evt.author_id),
+                    scope_uri: Some(evt.scope_uri),
                     content: evt.content_raw,
                     occurred_at: evt.occurred_at,
                     score: 0.0,
@@ -343,8 +359,13 @@ pub(super) fn load_recent_turns(
         return Ok(Vec::new());
     }
     let included_raw_ids: HashSet<&str> = raw_evidence.iter().map(|c| c.id.as_str()).collect();
+    let effective_scopes = query.effective_scopes();
     let turns = store
-        .recent_events(&query.scope_uri, query.recent_turns_limit + 4)?
+        .recent_events_multi(
+            &effective_scopes,
+            query.author_filter.as_deref(),
+            query.recent_turns_limit + 4,
+        )?
         .into_iter()
         .filter(|evt| {
             !included_raw_ids.contains(evt.id.as_str())

@@ -2,7 +2,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 use crate::core::domain::{
-    now_iso8601, ForgetReport, ItemType, MemoryItem, NewEvent, NewMemoryItem, ScopeUri,
+    now_iso8601, ActorRole, ForgetReport, ItemType, MemoryItem, NewEvent, NewMemoryItem, ScopeUri,
     VerificationStatus,
 };
 use crate::core::error::Result;
@@ -147,6 +147,7 @@ pub fn detect_directive(user_input: &str) -> FastPathDirective {
 pub struct RememberRequest<'a> {
     pub scope_uri: &'a ScopeUri,
     pub session_id: &'a str,
+    pub author_id: &'a str,
     pub raw_content: &'a str,
     pub item_content: String,
     pub item_type: ItemType,
@@ -157,10 +158,16 @@ pub fn store_remembered_item(
     req: RememberRequest<'_>,
     rules_md_path: Option<&Path>,
 ) -> Result<(MemoryItem, Option<String>)> {
+    let author_id = if req.author_id.trim().is_empty() {
+        "me"
+    } else {
+        req.author_id.trim()
+    };
     let event = store.append_event(NewEvent {
         session_id: req.session_id.to_string(),
         scope_uri: req.scope_uri.clone(),
-        author_id: "user".to_string(),
+        author_id: author_id.to_string(),
+        actor_role: ActorRole::User,
         content_raw: req.raw_content.trim().to_string(),
         occurred_at: None,
         verification_status: VerificationStatus::UserConfirmed,
@@ -173,6 +180,7 @@ pub fn store_remembered_item(
     let item = store.insert_item(NewMemoryItem {
         item_type: req.item_type,
         scope_uri: req.scope_uri.clone(),
+        author_id: author_id.to_string(),
         content: req.item_content,
         source_event_ids: vec![event.id],
         valid_from: Some(event.occurred_at),
@@ -196,6 +204,24 @@ pub fn execute_fast_path(
     user_input: &str,
     rules_md_path: Option<&Path>,
 ) -> Result<FastPathOutcome> {
+    execute_fast_path_for_author(
+        store,
+        scope_uri,
+        session_id,
+        "me",
+        user_input,
+        rules_md_path,
+    )
+}
+
+pub fn execute_fast_path_for_author(
+    store: &MemoryStore,
+    scope_uri: &ScopeUri,
+    session_id: &str,
+    author_id: &str,
+    user_input: &str,
+    rules_md_path: Option<&Path>,
+) -> Result<FastPathOutcome> {
     match detect_directive(user_input) {
         FastPathDirective::None => Ok(FastPathOutcome::None),
         FastPathDirective::Forget { target } => {
@@ -211,6 +237,7 @@ pub fn execute_fast_path(
                 RememberRequest {
                     scope_uri,
                     session_id,
+                    author_id,
                     raw_content: user_input,
                     item_content: content,
                     item_type,

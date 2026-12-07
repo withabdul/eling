@@ -44,13 +44,18 @@ impl<'a> HybridRetriever<'a> {
     }
 
     pub fn recall(&self, query: &RecallQuery) -> Result<RecallResult> {
-        let standing_rules = self
+        let effective_scopes = query.effective_scopes();
+        let mut standing_rules = self
             .store
-            .list_active_standing_rules(&query.scope_uri, 40)?;
+            .list_active_standing_rules_multi(&effective_scopes, 40)?;
+        if let Some(ref author) = query.author_filter {
+            standing_rules.retain(|rule| rule.author_id == *author);
+        }
         let candidate_pool = (query.limit.max(4) * 6).max(60);
         let prefer_user_chunks = is_first_person_user_query(&query.text);
 
-        let gathered = self.gather_signals(query, candidate_pool, prefer_user_chunks)?;
+        let gathered =
+            self.gather_signals(query, &effective_scopes, candidate_pool, prefer_user_chunks)?;
 
         let dense_channel = compute_dense_channel(&gathered.signals);
         let lex_channel = compute_lexical_channel(&gathered.signals);

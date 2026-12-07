@@ -1,7 +1,7 @@
 use chrono::Duration;
 use std::collections::HashSet;
 
-use crate::core::domain::{parse_iso8601, ItemType, MemoryEvent};
+use crate::core::domain::{parse_iso8601, ActorRole, ItemType, MemoryEvent};
 use crate::core::error::Result;
 use crate::http::llm::{ExtractedCandidate, LlmConsolidationClient};
 
@@ -11,7 +11,10 @@ impl LlmConsolidationClient for HeuristicConsolidator {
     fn extract_items(&self, events: &[MemoryEvent]) -> Result<Vec<ExtractedCandidate>> {
         let mut items = Vec::new();
         for event in events {
-            if event.author_id == "tool_error" || !passes_admission_gate(&event.content_raw) {
+            if event.actor_role == ActorRole::ToolError
+                || event.author_id == "tool_error"
+                || !passes_admission_gate(&event.content_raw)
+            {
                 continue;
             }
             let anchored = anchor_relative_dates(&event.content_raw, &event.occurred_at);
@@ -94,7 +97,9 @@ pub fn anchor_relative_dates(content: &str, occurred_at: &str) -> String {
 }
 
 fn classify_event_heuristically(event: &MemoryEvent, lower: &str) -> ItemType {
-    if event.author_id == "tool" && lower.starts_with("verified command succeeded:") {
+    if (event.actor_role == ActorRole::Tool || event.author_id == "tool")
+        && lower.starts_with("verified command succeeded:")
+    {
         return ItemType::EpisodicNote;
     }
     if event.verification_status.is_verified() && is_explicit_procedural_cue(lower) {

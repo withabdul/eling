@@ -2,7 +2,8 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use eling::core::domain::{
-    ItemStatus, ItemType, NewEvent, NewMemoryItem, RelationKind, ScopeUri, VerificationStatus,
+    ActorRole, ItemStatus, ItemType, NewEvent, NewMemoryItem, RelationKind, ScopeUri,
+    VerificationStatus,
 };
 use eling::core::error::Result;
 use eling::hooks::{handle_post_tool_use, CommonHookInput, PostToolUseInput, ToolCallPayload};
@@ -23,6 +24,7 @@ fn sleep_consolidator_respects_lease_lock_and_backfills_vectors() -> Result<()> 
         session_id: "s1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "ok".to_string(),
         occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
@@ -32,6 +34,7 @@ fn sleep_consolidator_respects_lease_lock_and_backfills_vectors() -> Result<()> 
         session_id: "s1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Yesterday we switched to Rust for the SQLite memory engine".to_string(),
         occurred_at: Some("2026-12-06T08:05:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -116,6 +119,7 @@ fn sleep_folds_same_day_episodic_notes_and_decays_stale_items() -> Result<()> {
         session_id: "s1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Investigated PhoenixWorker timeout during webhook sync".to_string(),
         occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -125,6 +129,7 @@ fn sleep_folds_same_day_episodic_notes_and_decays_stale_items() -> Result<()> {
         session_id: "s1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Adjusted PhoenixWorker retry backoff to 2 seconds".to_string(),
         occurred_at: Some("2026-12-06T09:00:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -134,6 +139,7 @@ fn sleep_folds_same_day_episodic_notes_and_decays_stale_items() -> Result<()> {
     let n1 = store.insert_item(NewMemoryItem {
         item_type: ItemType::EpisodicNote,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "PhoenixWorker timed out during webhook sync".to_string(),
         source_event_ids: vec![e1.id.clone()],
         valid_from: Some("2026-12-06T08:00:00Z".to_string()),
@@ -145,6 +151,7 @@ fn sleep_folds_same_day_episodic_notes_and_decays_stale_items() -> Result<()> {
     let n2 = store.insert_item(NewMemoryItem {
         item_type: ItemType::EpisodicNote,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "PhoenixWorker backoff raised to 2 seconds".to_string(),
         source_event_ids: vec![e2.id.clone()],
         valid_from: Some("2026-12-06T09:00:00Z".to_string()),
@@ -176,6 +183,7 @@ fn sleep_folds_same_day_episodic_notes_and_decays_stale_items() -> Result<()> {
     let rule = store.insert_item(NewMemoryItem {
         item_type: ItemType::StandingRule,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "Always keep user-confirmed standing rules protected".to_string(),
         source_event_ids: vec![],
         valid_from: Some("2026-01-01T00:00:00Z".to_string()),
@@ -187,6 +195,7 @@ fn sleep_folds_same_day_episodic_notes_and_decays_stale_items() -> Result<()> {
     let unverified_note = store.insert_item(NewMemoryItem {
         item_type: ItemType::EpisodicNote,
         scope_uri: scope,
+        author_id: "me".to_string(),
         content: "Low confidence transient scratch note".to_string(),
         source_event_ids: vec![],
         valid_from: Some("2026-01-01T00:00:00Z".to_string()),

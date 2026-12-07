@@ -2,8 +2,8 @@ use chrono::{Duration, SecondsFormat, Utc};
 
 use eling::core::chunking::chunk_event_content;
 use eling::core::domain::{
-    CandidateKind, ItemType, NewEvent, NewMemoryItem, RecallQuery, RelationKind, ScopeUri,
-    VerificationStatus,
+    ActorRole, CandidateKind, ItemType, NewEvent, NewMemoryItem, RecallQuery, RelationKind,
+    ScopeUri, VerificationStatus,
 };
 use eling::core::error::Result;
 use eling::http::embedder::{Embedder, NoopEmbedder};
@@ -23,6 +23,7 @@ fn hybrid_rrf_fuses_fts_and_dense_vectors_with_scope_isolation() -> Result<()> {
         session_id: "s1".to_string(),
         scope_uri: scope_alpha.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Use OAuth with JWT tokens for mobile sessions".to_string(),
         occurred_at: Some("2026-12-05T09:00:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -40,6 +41,7 @@ fn hybrid_rrf_fuses_fts_and_dense_vectors_with_scope_isolation() -> Result<()> {
         session_id: "s2".to_string(),
         scope_uri: scope_beta.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Beta auth secret uses OAuth hardware keys".to_string(),
         occurred_at: Some("2026-12-05T09:05:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -74,6 +76,7 @@ fn delta_injection_deduplicates_across_conversation_turns() -> Result<()> {
         session_id: "s1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Rust clippy runs in GitHub CI with warnings denied".to_string(),
         occurred_at: Some("2026-12-05T10:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
@@ -83,6 +86,7 @@ fn delta_injection_deduplicates_across_conversation_turns() -> Result<()> {
         session_id: "s1".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "EmbeddingGemma 2 supports 768d Matryoshka vectors".to_string(),
         occurred_at: Some("2026-12-05T11:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
@@ -116,6 +120,7 @@ fn retrieval_fuses_entity_graph_sqe_near_dedupe_and_recent_turns() -> Result<()>
     let item_a = store.insert_item(NewMemoryItem {
         item_type: ItemType::SemanticFact,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "AuroraGateway forwards traffic to BillingCore".to_string(),
         source_event_ids: vec![],
         valid_from: Some("2026-12-01T08:00:00Z".to_string()),
@@ -127,6 +132,7 @@ fn retrieval_fuses_entity_graph_sqe_near_dedupe_and_recent_turns() -> Result<()>
     let item_b = store.insert_item(NewMemoryItem {
         item_type: ItemType::SemanticFact,
         scope_uri: scope.clone(),
+        author_id: "me".to_string(),
         content: "BillingCore enforces strict idempotency headers".to_string(),
         source_event_ids: vec![],
         valid_from: Some("2026-12-02T08:00:00Z".to_string()),
@@ -145,6 +151,7 @@ fn retrieval_fuses_entity_graph_sqe_near_dedupe_and_recent_turns() -> Result<()>
         session_id: "s2".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Primary database uses SQLite WAL persistence".to_string(),
         occurred_at: Some("2026-12-06T08:00:00Z".to_string()),
         verification_status: VerificationStatus::UserConfirmed,
@@ -154,6 +161,7 @@ fn retrieval_fuses_entity_graph_sqe_near_dedupe_and_recent_turns() -> Result<()>
         session_id: "s2".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Latest status check completed cleanly".to_string(),
         occurred_at: Some("2026-12-06T12:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
@@ -210,6 +218,7 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
         session_id: "sess-dentist-may".to_string(),
         scope_uri: scope.clone(),
         author_id: "session".to_string(),
+        actor_role: ActorRole::User,
         content_raw: dentist_session.clone(),
         occurred_at: Some("2023-05-06T10:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
@@ -219,6 +228,7 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
         session_id: "sess-seattle-may".to_string(),
         scope_uri: scope.clone(),
         author_id: "session".to_string(),
+        actor_role: ActorRole::User,
         content_raw: seattle_session,
         occurred_at: Some("2023-05-14T10:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
@@ -228,6 +238,7 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
         session_id: "sess-dentist-jan".to_string(),
         scope_uri: scope.clone(),
         author_id: "session".to_string(),
+        actor_role: ActorRole::User,
         content_raw: old_dentist_session,
         occurred_at: Some("2023-01-10T10:00:00Z".to_string()),
         verification_status: VerificationStatus::Unverified,
@@ -303,6 +314,7 @@ fn real_usage_defaults_reference_time_and_boosts_single_turn_user_events() -> Re
         session_id: "s-recent".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Migrasi cache redis pembayaran tahap kedua".to_string(),
         occurred_at: Some(yesterday_iso.clone()),
         verification_status: VerificationStatus::Unverified,
@@ -312,6 +324,7 @@ fn real_usage_defaults_reference_time_and_boosts_single_turn_user_events() -> Re
         session_id: "s-old".to_string(),
         scope_uri: scope.clone(),
         author_id: "user".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "Migrasi cache redis pembayaran tahap pertama".to_string(),
         occurred_at: Some(old_iso),
         verification_status: VerificationStatus::Unverified,
@@ -335,6 +348,7 @@ fn real_usage_defaults_reference_time_and_boosts_single_turn_user_events() -> Re
         session_id: "s-a".to_string(),
         scope_uri: scope_auth.clone(),
         author_id: "assistant".to_string(),
+        actor_role: ActorRole::Assistant,
         content_raw: "OAuth JWT token rotation policy uses short keys".to_string(),
         occurred_at: Some(yesterday_iso.clone()),
         verification_status: VerificationStatus::Unverified,
@@ -343,7 +357,8 @@ fn real_usage_defaults_reference_time_and_boosts_single_turn_user_events() -> Re
     let user_evt = store.append_event(NewEvent {
         session_id: "s-u".to_string(),
         scope_uri: scope_auth.clone(),
-        author_id: "user".to_string(),
+        author_id: "abdul".to_string(),
+        actor_role: ActorRole::User,
         content_raw: "OAuth JWT token rotation policy keeps short keys".to_string(),
         occurred_at: Some(yesterday_iso.clone()),
         verification_status: VerificationStatus::Unverified,
@@ -377,5 +392,65 @@ fn real_usage_defaults_reference_time_and_boosts_single_turn_user_events() -> Re
         .expect("dense match returned");
     assert_eq!(top_dense.id, user_evt.id);
     assert_ne!(top_dense.id, assistant_evt.id);
+    Ok(())
+}
+
+#[test]
+fn read_merge_combines_team_and_personal_spaces_with_author_filter_and_isolation() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let team_scope = ScopeUri::for_space("acme", "eling");
+    let personal_scope = ScopeUri::for_space("personal", "eling");
+    let other_scope = ScopeUri::for_space("other-team", "eling");
+
+    store.append_event(NewEvent {
+        session_id: "s-team".to_string(),
+        scope_uri: team_scope.clone(),
+        author_id: "budi".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "Acme deployment pipeline runs CanaryCheck before prod".to_string(),
+        occurred_at: Some("2026-12-06T09:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+    store.append_event(NewEvent {
+        session_id: "s-personal".to_string(),
+        scope_uri: personal_scope.clone(),
+        author_id: "abdul".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "Personal CanaryCheck debug flag is VERBOSE_CANARY=1".to_string(),
+        occurred_at: Some("2026-12-06T10:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+    store.append_event(NewEvent {
+        session_id: "s-other".to_string(),
+        scope_uri: other_scope,
+        author_id: "charlie".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "Other team secret CanaryCheck token must never leak".to_string(),
+        occurred_at: Some("2026-12-06T11:00:00Z".to_string()),
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+
+    let retriever = HybridRetriever::new(&store, &NoopEmbedder);
+
+    let mut merged_query = RecallQuery::new("CanaryCheck", team_scope.clone());
+    merged_query.read_scopes = vec![team_scope.clone(), personal_scope.clone()];
+    let merged = retriever.recall(&merged_query)?;
+    assert_eq!(merged.raw_evidence.len(), 2);
+    let rendered = render_context_blocks(&merged, true);
+    assert!(rendered.contains("budi"));
+    assert!(rendered.contains("abdul"));
+    assert!(rendered.contains("space:acme"));
+    assert!(rendered.contains("space:personal"));
+    assert!(!rendered.contains("Other team secret"));
+
+    let mut author_query = RecallQuery::new("CanaryCheck", team_scope.clone());
+    author_query.read_scopes = vec![team_scope, personal_scope];
+    author_query.author_filter = Some("budi".to_string());
+    let filtered = retriever.recall(&author_query)?;
+    assert_eq!(filtered.raw_evidence.len(), 1);
+    assert_eq!(filtered.raw_evidence[0].author_id.as_deref(), Some("budi"));
     Ok(())
 }

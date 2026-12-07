@@ -2,7 +2,13 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::io::{self, Read};
 use std::path::PathBuf;
 
-use eling::core::domain::{NewEvent, RecallQuery, ScopeUri, VerificationStatus};
+use eling::core::config::{
+    default_eling_dir, load_global_config, resolve_context, resolve_db_path,
+    write_workspace_config, WorkspaceConfig, DEFAULT_SPACE,
+};
+use eling::core::domain::{
+    sanitize_slug, ActorRole, NewEvent, RecallQuery, ScopeUri, VerificationStatus,
+};
 use eling::core::error::Result;
 use eling::core::fast_path::sync_standing_rules_file;
 use eling::hooks::{
@@ -19,7 +25,7 @@ use eling::store::MemoryStore;
 #[command(
     name = "eling",
     version,
-    about = "Local-first high-recall AI memory engine"
+    about = "Local-first centralized AI memory engine with spaces and provenance"
 )]
 struct Cli {
     #[arg(long, env = "ELING_DB_PATH")]
@@ -31,6 +37,12 @@ struct Cli {
     #[arg(long, env = "ELING_SCOPE_URI")]
     scope: Option<String>,
 
+    #[arg(long, env = "ELING_SPACE")]
+    space: Option<String>,
+
+    #[arg(long, env = "ELING_AUTHOR")]
+    author: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -38,8 +50,10 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     Ingest {
-        #[arg(long, default_value = "user")]
-        author: String,
+        #[arg(long)]
+        author: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
         #[arg(long, default_value = "cli-session")]
         session: String,
         #[arg(long)]
@@ -49,6 +63,10 @@ enum Commands {
         text: String,
     },
     Recall {
+        #[arg(long)]
+        author_filter: Option<String>,
+        #[arg(long)]
+        no_merge: bool,
         #[arg(long)]
         as_of: Option<String>,
         #[arg(long, default_value_t = 10)]
@@ -61,6 +79,8 @@ enum Commands {
     },
     Grep {
         #[arg(long)]
+        no_merge: bool,
+        #[arg(long)]
         case_sensitive: bool,
         #[arg(long, default_value_t = 20)]
         limit: usize,
@@ -72,6 +92,10 @@ enum Commands {
         query: String,
     },
     Timeline {
+        #[arg(long)]
+        author_filter: Option<String>,
+        #[arg(long)]
+        no_merge: bool,
         #[arg(long)]
         since: Option<String>,
         #[arg(long)]
@@ -88,6 +112,15 @@ enum Commands {
         json: bool,
     },
     RulesSync,
+    MigrateDb {
+        source: PathBuf,
+        #[arg(long)]
+        rewrite_legacy_scope: bool,
+    },
+    Space {
+        #[command(subcommand)]
+        action: SpaceCommands,
+    },
     Hook {
         #[arg(long, value_enum, default_value_t = HookHarnessArg::Antigravity)]
         harness: HookHarnessArg,
@@ -95,6 +128,21 @@ enum Commands {
         event: HookEventArg,
     },
     Mcp,
+}
+
+#[derive(Debug, Subcommand)]
+enum SpaceCommands {
+    Show,
+    List,
+    Init {
+        name: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long = "read-space")]
+        read_spaces: Vec<String>,
+        #[arg(long)]
+        author: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -142,23 +190,34 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let db_path = resolve_db_path(cli.db);
+    let global_config = load_global_config(None);
+    let db_path = resolve_db_path(cli.db, &global_config);
     let rules_md_path = resolve_rules_path(cli.rules_md);
     let explicit_scope = cli.scope.as_deref().map(ScopeUri::parse).transpose()?;
-    let scope = explicit_scope.clone().unwrap_or_else(|| {
-        let cwd = std::env::current_dir().ok();
-        ScopeUri::from_path_or_default(cwd.as_deref())
-    });
+    let cwd = std::env::current_dir().ok();
+    let resolved = resolve_context(
+        cwd.as_deref(),
+        explicit_scope.as_ref(),
+        cli.space.as_deref(),
+        cli.author.as_deref(),
+        &global_config,
+    );
     let store = MemoryStore::open(&db_path)?;
 
     match cli.command {
         Commands::Ingest {
             author,
+            role,
             session,
             occurred_at,
             verified,
             text,
         } => {
+            let author_id = author.unwrap_or_else(|| resolved.author_id.clone());
+            let actor_role = match role.as_deref() {
+                Some(raw) => ActorRole::parse(raw),
+                None => ActorRole::from_legacy_author(&author_id),
+            };
             let verification_status = if verified {
                 VerificationStatus::UserConfirmed
             } else {
@@ -166,8 +225,9 @@ fn run() -> Result<()> {
             };
             let event = store.append_event(NewEvent {
                 session_id: session,
-                scope_uri: scope,
-                author_id: author,
+                scope_uri: resolved.write_scope,
+                author_id,
+                actor_role,
                 content_raw: text,
                 occurred_at,
                 verification_status,
@@ -176,6 +236,8 @@ fn run() -> Result<()> {
             println!("{}", serde_json::to_string(&event)?);
         }
         Commands::Recall {
+            author_filter,
+            no_merge,
             as_of,
             limit,
             recent,
@@ -184,7 +246,13 @@ fn run() -> Result<()> {
         } => {
             let embedder = EmbedderConfig::from_env(true).build();
             let retriever = HybridRetriever::new(&store, embedder.as_ref());
-            let mut req = RecallQuery::new(query, scope);
+            let mut req = RecallQuery::new(query, resolved.write_scope.clone());
+            req.read_scopes = if no_merge {
+                vec![resolved.write_scope]
+            } else {
+                resolved.read_scopes
+            };
+            req.author_filter = author_filter;
             req.as_of = as_of;
             req.limit = limit;
             req.recent_turns_limit = recent;
@@ -196,12 +264,18 @@ fn run() -> Result<()> {
             }
         }
         Commands::Grep {
+            no_merge,
             case_sensitive,
             limit,
             json,
             pattern,
         } => {
-            let events = store.grep_literal(&pattern, &scope, case_sensitive, limit)?;
+            let scopes = if no_merge {
+                vec![resolved.write_scope]
+            } else {
+                resolved.read_scopes
+            };
+            let events = store.grep_literal_multi(&pattern, &scopes, case_sensitive, limit)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&events)?);
             } else if events.is_empty() {
@@ -210,10 +284,11 @@ fn run() -> Result<()> {
                 println!("[MEMORY GREP MATCHES]");
                 for e in events {
                     println!(
-                        "- [{} | {} | {} | {}] {}",
+                        "- [{} | {} | {} | {} | {}] {}",
                         e.occurred_at,
                         e.id,
                         e.author_id,
+                        e.scope_uri.as_str(),
                         e.verification_status.as_str(),
                         e.content_raw.replace('\n', " ")
                     );
@@ -221,18 +296,31 @@ fn run() -> Result<()> {
             }
         }
         Commands::Forget { query } => {
-            let report = store.forget_matching(&query, &scope)?;
+            let report = store.forget_matching(&query, &resolved.write_scope)?;
             if let Some(ref rules_path) = rules_md_path {
                 sync_standing_rules_file(&store, None, rules_path)?;
             }
             println!("{}", serde_json::to_string(&report)?);
         }
         Commands::Timeline {
+            author_filter,
+            no_merge,
             since,
             until,
             limit,
         } => {
-            let events = store.timeline(&scope, since.as_deref(), until.as_deref(), limit)?;
+            let scopes = if no_merge {
+                vec![resolved.write_scope]
+            } else {
+                resolved.read_scopes
+            };
+            let events = store.timeline_multi(
+                &scopes,
+                author_filter.as_deref(),
+                since.as_deref(),
+                until.as_deref(),
+                limit,
+            )?;
             println!("{}", serde_json::to_string_pretty(&events)?);
         }
         Commands::Sleep {
@@ -242,7 +330,7 @@ fn run() -> Result<()> {
         } => {
             let embedder = EmbedderConfig::from_env_for_sleep().build();
             let llm = LlmConfig::from_env().build();
-            let mut config = ConsolidatorConfig::new(scope, rules_md_path);
+            let mut config = ConsolidatorConfig::new(resolved.write_scope, rules_md_path);
             config.batch_limit = batch_limit;
             config.reembed = reembed;
             let consolidator =
@@ -256,12 +344,69 @@ fn run() -> Result<()> {
             let target = rules_md_path.unwrap_or_else(|| PathBuf::from("rules/AGENTS.md"));
             sync_standing_rules_file(&store, explicit_scope.as_ref(), &target)?;
         }
+        Commands::MigrateDb {
+            source,
+            rewrite_legacy_scope,
+        } => {
+            let report = store.import_from_db(&source, rewrite_legacy_scope)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Commands::Space { action } => match action {
+            SpaceCommands::Show => {
+                let payload = serde_json::json!({
+                    "db_path": db_path,
+                    "space": resolved.space,
+                    "project": resolved.project,
+                    "write_scope": resolved.write_scope,
+                    "read_scopes": resolved.read_scopes,
+                    "author_id": resolved.author_id,
+                    "workspace_config_path": resolved.workspace_config_path,
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            }
+            SpaceCommands::List => {
+                let scopes = store.list_scopes()?;
+                println!("{}", serde_json::to_string_pretty(&scopes)?);
+            }
+            SpaceCommands::Init {
+                name,
+                project,
+                read_spaces,
+                author,
+            } => {
+                let target_dir = cwd.unwrap_or_else(|| PathBuf::from("."));
+                let space_slug = sanitize_slug(&name, DEFAULT_SPACE);
+                let mut final_read_spaces: Vec<String> = read_spaces
+                    .into_iter()
+                    .map(|s| sanitize_slug(&s, DEFAULT_SPACE))
+                    .collect();
+                if final_read_spaces.is_empty() && space_slug != DEFAULT_SPACE {
+                    final_read_spaces.push(space_slug.clone());
+                    final_read_spaces.push(DEFAULT_SPACE.to_string());
+                }
+                let config = WorkspaceConfig {
+                    space: Some(space_slug),
+                    project: project.map(|p| sanitize_slug(&p, "default")),
+                    read_spaces: final_read_spaces,
+                    author: author.map(|a| sanitize_slug(&a, "me")),
+                };
+                let written = write_workspace_config(&target_dir, &config)?;
+                let payload = serde_json::json!({
+                    "path": written,
+                    "config": config,
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            }
+        },
         Commands::Hook { harness, event } => {
             let mut stdin_buf = String::new();
             io::stdin().read_to_string(&mut stdin_buf)?;
             let trimmed = stdin_buf.trim_start_matches('\u{feff}').trim();
             let raw = if trimmed.is_empty() { "{}" } else { trimmed };
-            let ctx = HookContext::new(db_path, rules_md_path);
+            let mut ctx = HookContext::new(db_path, rules_md_path);
+            ctx.default_space = cli.space;
+            ctx.default_author = cli.author;
+            ctx.global_config = global_config;
             let embedder = EmbedderConfig::from_env(true).build();
             let dispatch = HookDispatch {
                 store: &store,
@@ -274,14 +419,26 @@ fn run() -> Result<()> {
         }
         Commands::Mcp => {
             let embedder = EmbedderConfig::from_env(true).build();
-            let default_scope = explicit_scope
-                .unwrap_or_else(|| ScopeUri::parse("user:me/proj:*").unwrap_or(scope));
+            let (default_scope, read_scopes) = if let Some(scope) = explicit_scope {
+                (scope.clone(), vec![scope])
+            } else if cli.space.is_some() || resolved.workspace_config_path.is_some() {
+                (resolved.write_scope, resolved.read_scopes)
+            } else {
+                let wildcard = ScopeUri::space_wildcard(&resolved.space);
+                let mut scopes = vec![wildcard.clone()];
+                if resolved.space != DEFAULT_SPACE {
+                    scopes.push(ScopeUri::space_wildcard(DEFAULT_SPACE));
+                }
+                (wildcard, scopes)
+            };
             let server = McpServer::new(
                 &store,
                 embedder.as_ref(),
                 default_scope,
                 rules_md_path.as_deref(),
-            );
+            )
+            .with_author(resolved.author_id)
+            .with_read_scopes(read_scopes);
             let stdin = io::stdin();
             let stdout = io::stdout();
             server.serve_stdio(stdin.lock(), stdout.lock())?;
@@ -289,28 +446,6 @@ fn run() -> Result<()> {
     }
 
     Ok(())
-}
-
-fn resolve_db_path(explicit: Option<PathBuf>) -> PathBuf {
-    if let Some(p) = explicit {
-        return p;
-    }
-    if let Ok(plugin_data) = std::env::var("PLUGIN_DATA") {
-        if !plugin_data.trim().is_empty() {
-            return PathBuf::from(plugin_data).join("memory.db");
-        }
-    }
-    if let Some(home) = resolve_home_dir() {
-        return home.join(".eling").join("memory.db");
-    }
-    PathBuf::from("eling.db")
-}
-
-fn resolve_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
-        .map(PathBuf::from)
 }
 
 fn resolve_rules_path(explicit: Option<PathBuf>) -> Option<PathBuf> {
@@ -322,5 +457,5 @@ fn resolve_rules_path(explicit: Option<PathBuf>) -> Option<PathBuf> {
             return Some(PathBuf::from(plugin_root).join("rules").join("AGENTS.md"));
         }
     }
-    None
+    default_eling_dir().map(|dir| dir.join("AGENTS.md"))
 }

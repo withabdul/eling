@@ -1,3 +1,7 @@
+use rusqlite::{params, Connection};
+
+use crate::core::error::Result;
+
 pub(crate) const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS memory_events (
     seq_no INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -5,6 +9,7 @@ CREATE TABLE IF NOT EXISTS memory_events (
     session_id TEXT NOT NULL,
     scope_uri TEXT NOT NULL,
     author_id TEXT NOT NULL,
+    actor_role TEXT NOT NULL DEFAULT 'user',
     content_raw TEXT NOT NULL,
     occurred_at TEXT NOT NULL,
     ingested_at TEXT NOT NULL,
@@ -25,6 +30,7 @@ CREATE TABLE IF NOT EXISTS memory_items (
     id TEXT PRIMARY KEY,
     item_type TEXT NOT NULL,
     scope_uri TEXT NOT NULL,
+    author_id TEXT NOT NULL DEFAULT 'me',
     content TEXT NOT NULL,
     source_event_ids TEXT NOT NULL,
     valid_from TEXT NOT NULL,
@@ -127,3 +133,45 @@ CREATE TABLE IF NOT EXISTS sleep_leases (
     expires_at TEXT NOT NULL
 );
 "#;
+
+pub(crate) fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for row in rows {
+        if row?.eq_ignore_ascii_case(column) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn migrate_schema(conn: &Connection) -> Result<()> {
+    if !has_column(conn, "memory_events", "actor_role")? {
+        conn.execute(
+            "ALTER TABLE memory_events ADD COLUMN actor_role TEXT NOT NULL DEFAULT 'user'",
+            params![],
+        )?;
+        conn.execute(
+            "UPDATE memory_events
+             SET actor_role = LOWER(author_id)
+             WHERE LOWER(author_id) IN ('user', 'assistant', 'tool', 'tool_error', 'system')",
+            params![],
+        )?;
+    }
+
+    if !has_column(conn, "memory_items", "author_id")? {
+        conn.execute(
+            "ALTER TABLE memory_items ADD COLUMN author_id TEXT NOT NULL DEFAULT 'me'",
+            params![],
+        )?;
+    }
+
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_events_author
+            ON memory_events (author_id, scope_uri);
+         CREATE INDEX IF NOT EXISTS idx_items_author
+            ON memory_items (author_id, scope_uri);",
+    )?;
+    Ok(())
+}

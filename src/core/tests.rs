@@ -1,5 +1,9 @@
 use std::path::Path;
+use tempfile::tempdir;
 
+use super::config::{
+    resolve_context, resolve_db_path, write_workspace_config, GlobalConfig, WorkspaceConfig,
+};
 use super::domain::{cosine_similarity, normalize_vector, ScopeUri};
 use super::similarity::{jaccard_similarity, meaningful_tokens, SUPERSEDE_JACCARD_THRESHOLD};
 
@@ -20,11 +24,73 @@ fn scope_uri_sql_like_pattern_matches_hierarchy_and_escapes_wildcards() {
 #[test]
 fn scope_uri_from_path_or_default_uses_leaf_directory() {
     let derived = ScopeUri::from_path_or_default(Some(Path::new("/work/My Project")));
-    assert_eq!(derived.as_str(), "user:me/proj:my-project");
+    assert_eq!(derived.as_str(), "space:personal/proj:my-project");
     assert_eq!(
         ScopeUri::from_path_or_default(None).as_str(),
-        "user:me/proj:default"
+        "space:personal/proj:default"
     );
+}
+
+#[test]
+fn scope_uri_space_helpers_and_legacy_rewrite_work() {
+    let team = ScopeUri::for_space("Acme Team", "Core API");
+    assert_eq!(team.as_str(), "space:acme-team/proj:core-api");
+    assert_eq!(team.space_name(), Some("acme-team"));
+    assert_eq!(team.project_name(), Some("core-api"));
+
+    let legacy = ScopeUri::parse("user:me/proj:eling").expect("valid legacy scope");
+    assert_eq!(legacy.space_name(), Some("personal"));
+    assert_eq!(
+        legacy.rewrite_legacy_personal().as_str(),
+        "space:personal/proj:eling"
+    );
+}
+
+#[test]
+fn workspace_config_resolves_team_write_single_and_read_merge() {
+    let dir = tempdir().expect("tempdir");
+    let nested = dir.path().join("packages").join("api");
+    std::fs::create_dir_all(&nested).expect("nested dir");
+
+    write_workspace_config(
+        dir.path(),
+        &WorkspaceConfig {
+            space: Some("acme".to_string()),
+            project: Some("eling".to_string()),
+            read_spaces: vec![],
+            author: Some("abdul".to_string()),
+        },
+    )
+    .expect("write workspace config");
+
+    let global = GlobalConfig::default();
+    let resolved = resolve_context(Some(&nested), None, None, None, &global);
+    assert_eq!(resolved.space, "acme");
+    assert_eq!(resolved.project, "eling");
+    assert_eq!(resolved.author_id, "abdul");
+    assert_eq!(resolved.write_scope.as_str(), "space:acme/proj:eling");
+    assert_eq!(resolved.read_scopes.len(), 2);
+    assert_eq!(resolved.read_scopes[0].as_str(), "space:acme/proj:eling");
+    assert_eq!(
+        resolved.read_scopes[1].as_str(),
+        "space:personal/proj:eling"
+    );
+}
+
+#[test]
+fn resolve_db_path_prefers_explicit_then_global_then_central_default() {
+    let explicit = std::path::PathBuf::from("custom.db");
+    let global = GlobalConfig {
+        db_path: Some(std::path::PathBuf::from("global.db")),
+        ..GlobalConfig::default()
+    };
+    assert_eq!(resolve_db_path(Some(explicit.clone()), &global), explicit);
+    assert_eq!(
+        resolve_db_path(None, &global),
+        std::path::PathBuf::from("global.db")
+    );
+    let default_path = resolve_db_path(None, &GlobalConfig::default());
+    assert!(default_path.ends_with("memory.db") || default_path.ends_with("eling.db"));
 }
 
 #[test]

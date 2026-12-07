@@ -130,6 +130,14 @@ eling recall "primary database"
 # Point-in-time historical recall (time-travel)
 eling recall --as-of 2026-06-01T00:00:00Z "primary database"
 
+# Initialize a team space (.eling.json) with Write-Single to acme and Read-Merge [acme, personal]
+eling space init acme --author abdul
+eling space show
+eling space list
+
+# Import an older per-plugin SQLite DB into the centralized ~/.eling/memory.db
+eling migrate-db path/to/legacy/memory.db --rewrite-legacy-scope
+
 # Exact literal or wildcard (*) search for error codes, file paths, or symbols
 eling grep "ECONNREFUSED*"
 
@@ -168,13 +176,13 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 
 | Tool | Purpose | Required Args | Optional Args |
 |---|---|---|---|
-| `memory_search` | 3-path hybrid recall (FTS5 + vectors + entity graph + SQE + literal fallback) | `query` (`string`) | `scope_uri`, `as_of` (ISO-8601), `limit` (`1..50`), `recent_turns` (`0..10`) |
-| `memory_timeline` | Chronological verbatim L0 event inspection | *(none)* | `scope_uri`, `since` (ISO-8601), `until` (ISO-8601), `limit` (`1..100`) |
-| `memory_grep` | Exact literal or `*` glob search on raw L0 events for error codes, paths, symbols | `pattern` (`string`) | `scope_uri`, `case_sensitive` (`bool`), `limit` (`1..50`) |
-| `memory_forget` | Complete unlearning + lineage repair + `AGENTS.md` sync | `query` (`string`) | `scope_uri` |
-| `memory_ingest` | Zero-LLM verbatim append to L0 event ledger from any MCP client | `text` (`string`) | `scope_uri`, `author`, `session_id`, `occurred_at`, `verified` (`bool`) |
-| `memory_remember` | Store active user-confirmed `standing_rule`, `preference`, or `semantic_fact` + `AGENTS.md` sync | `content` (`string`) | `item_type`, `scope_uri`, `session_id` |
-| `memory_sleep` | Run lease-guarded one-shot sleep consolidation and vector backfill | *(none)* | `scope_uri`, `batch_limit` (`1..500`), `reembed` (`bool`) |
+| `memory_search` | 3-path hybrid recall (FTS5 + vectors + entity graph + SQE + literal fallback) with Read-Merge | `query` (`string`) | `scope_uri`, `space`, `read_scopes`, `author_id`, `as_of` (ISO-8601), `limit` (`1..50`), `recent_turns` (`0..10`) |
+| `memory_timeline` | Chronological verbatim L0 event inspection | *(none)* | `scope_uri`, `space`, `read_scopes`, `author_id`, `since` (ISO-8601), `until` (ISO-8601), `limit` (`1..100`) |
+| `memory_grep` | Exact literal or `*` glob search on raw L0 events for error codes, paths, symbols | `pattern` (`string`) | `scope_uri`, `space`, `read_scopes`, `case_sensitive` (`bool`), `limit` (`1..50`) |
+| `memory_forget` | Complete unlearning + lineage repair + `AGENTS.md` sync | `query` (`string`) | `scope_uri`, `space` |
+| `memory_ingest` | Zero-LLM verbatim append to L0 event ledger from any MCP client | `text` (`string`) | `scope_uri`, `space`, `author` / `author_id`, `role`, `session_id`, `occurred_at`, `verified` (`bool`) |
+| `memory_remember` | Store active user-confirmed `standing_rule`, `preference`, or `semantic_fact` + `AGENTS.md` sync | `content` (`string`) | `item_type`, `scope_uri`, `space`, `author_id`, `session_id` |
+| `memory_sleep` | Run lease-guarded one-shot sleep consolidation and vector backfill | *(none)* | `scope_uri`, `space`, `batch_limit` (`1..500`), `reembed` (`bool`) |
 
 ### Rendered Context Block Contract
 
@@ -188,7 +196,7 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 
 ### Core Invariants
 
-- **Scope Isolation:** Every query pre-filters `scope_uri` (format: `user:me/proj:<slug>` or `org:<org>/proj:<name>/agent:<id>`, wildcard `user:me/proj:*`) **before** ranking.
+- **Centralized Store & Space Isolation:** All harnesses share `~/.eling/memory.db` by default (configurable via `~/.eling/config.json` or `ELING_DB_PATH`). Every query pre-filters `scope_uri` (`space:personal/proj:<slug>`, `space:<team>/proj:<slug>`, wildcard `space:<space>/proj:*`; legacy `user:me/proj:<slug>` still supported) **before** ranking, using **Write-Single / Read-Merge**.
 - **Verifier-Gated Skills:** `ItemType::ProceduralSkill` requires `VerificationStatus::ToolVerified` or `VerificationStatus::UserConfirmed`. Unverified events are downgraded to `EpisodicNote`.
 - **Lineage & Unlearning:** Curated items store `source_event_ids`. Superseding or forgetting a source event repairs or removes dependent items so stale or deleted facts cannot resurface.
 - **Delta Injection:** `PreInvocation` tracks injected record IDs per `conversationId` (`conversation_injections`) and skips mid-turn re-injection (`invocationNum > 1`).
@@ -198,9 +206,11 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 
 | Variable | Default | Description |
 |---|---|---|
-| `ELING_DB_PATH` | `$PLUGIN_DATA/memory.db`, then `~/.eling/memory.db` | SQLite database file path |
-| `ELING_RULES_PATH` | `$PLUGIN_ROOT/rules/AGENTS.md` | Auto-generated standing rules markdown path |
-| `ELING_SCOPE_URI` | Auto-derived `user:me/proj:<cwd>` | Explicit Scope URI override |
+| `ELING_DB_PATH` | `~/.eling/memory.db` (or `db_path` in `~/.eling/config.json`) | Centralized local SQLite database file path across all harnesses |
+| `ELING_RULES_PATH` | `$PLUGIN_ROOT/rules/AGENTS.md`, then `~/.eling/AGENTS.md` | Auto-generated standing rules markdown path |
+| `ELING_SCOPE_URI` | Auto-derived `space:<space>/proj:<cwd>` | Explicit Scope URI override |
+| `ELING_SPACE` | `space` in `.eling.json` / `~/.eling/config.json`, then `personal` | Active space namespace (`personal` or team space slug) |
+| `ELING_AUTHOR` | `author` in `.eling.json` / `~/.eling/config.json` / OS user | Provenance author identifier separated from `actor_role` |
 | `ELING_EMBED_PROVIDER` | `none` | `ollama`, `openai`, `onnx` (with `--features local-onnx`), or `none` |
 | `ELING_EMBED_MODEL` | `embeddinggemma-2` | Embedding model identifier (auto-applies EmbeddingGemma task prefixes) |
 | `ELING_EMBED_URL` | `http://127.0.0.1:11434` (`ollama`) / `https://api.openai.com/v1` (`openai`) | Embedding server base URL |

@@ -1,4 +1,5 @@
 pub mod chunking;
+pub mod config;
 pub mod domain;
 pub mod error;
 pub mod fast_path;
