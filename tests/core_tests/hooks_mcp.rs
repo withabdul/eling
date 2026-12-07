@@ -125,7 +125,7 @@ fn hooks_handle_pre_invocation_stop_transcript_cursor_and_post_tool_use() -> Res
 }
 
 #[test]
-fn mcp_stdio_protocol_serves_initialize_list_and_seven_tools() -> Result<()> {
+fn mcp_stdio_protocol_serves_initialize_list_and_eight_tools() -> Result<()> {
     let dir = tempdir()?;
     let rules_path = dir.path().join("AGENTS.md");
     let store = MemoryStore::open_in_memory()?;
@@ -173,7 +173,7 @@ fn mcp_stdio_protocol_serves_initialize_list_and_seven_tools() -> Result<()> {
     assert_eq!(responses[0]["result"]["serverInfo"]["name"], "eling");
     assert_eq!(
         responses[1]["result"]["tools"].as_array().map(Vec::len),
-        Some(7)
+        Some(8)
     );
     assert_eq!(responses[2]["result"]["isError"], false);
     assert!(responses[2]["result"]["content"][0]["text"]
