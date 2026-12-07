@@ -26,7 +26,7 @@ pub enum FastPathDirective {
 pub enum FastPathOutcome {
     None,
     Remembered {
-        item: MemoryItem,
+        item: Box<MemoryItem>,
         superseded_id: Option<String>,
     },
     Forgotten {
@@ -246,7 +246,7 @@ pub fn execute_fast_path_for_author(
             )?;
 
             Ok(FastPathOutcome::Remembered {
-                item,
+                item: Box::new(item),
                 superseded_id,
             })
         }

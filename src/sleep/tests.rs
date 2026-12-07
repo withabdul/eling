@@ -1,6 +1,8 @@
 use std::sync::Mutex;
 
-use crate::core::domain::{CandidateKind, ItemType, NewEvent, ScopeUri, VerificationStatus};
+use crate::core::domain::{
+    ActorRole, CandidateKind, ItemType, NewEvent, ScopeUri, VerificationStatus,
+};
 use crate::core::error::Result;
 use crate::http::embedder::Embedder;
 use crate::http::llm::LlmConsolidationClient;
