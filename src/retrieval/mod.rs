@@ -6,8 +6,8 @@ pub mod temporal;
 use std::collections::{HashMap, HashSet};
 
 use crate::core::domain::{
-    normalize_vector, now_iso8601, CandidateKind, ItemStatus, MemoryItem, RecallQuery, RecallResult,
-    ScoredCandidate,
+    normalize_vector, now_iso8601, CandidateKind, ItemStatus, MemoryItem, RecallQuery,
+    RecallResult, ScoredCandidate,
 };
 use crate::core::error::Result;
 use crate::core::similarity::{jaccard_similarity, meaningful_tokens};
@@ -83,7 +83,9 @@ impl<'a> HybridRetriever<'a> {
         let query_vector = self.embedder.embed_query(&query.text)?;
         let (vec_index, vec_doc_hits, vec_chunk_hits) = match query_vector {
             Some(ref qvec) => {
-                let index = self.store.load_scoped_vectors(&query.scope_uri, qvec.len())?;
+                let index = self
+                    .store
+                    .load_scoped_vectors(&query.scope_uri, qvec.len())?;
                 let docs = index.search_docs(qvec, candidate_pool);
                 let chunks = index.search_chunks(qvec, candidate_pool, prefer_user_chunks);
                 (Some(index), docs, chunks)
