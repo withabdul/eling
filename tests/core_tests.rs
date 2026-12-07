@@ -960,3 +960,95 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
         .is_empty());
     Ok(())
 }
+
+#[test]
+fn real_usage_defaults_reference_time_and_boosts_single_turn_user_events() -> Result<()> {
+    use chrono::{Duration, SecondsFormat, Utc};
+
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling-real-usage");
+
+    let now = Utc::now();
+    let yesterday_iso = (now - Duration::days(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let old_iso = (now - Duration::days(45)).to_rfc3339_opts(SecondsFormat::Secs, true);
+
+    let recent_user = store.append_event(NewEvent {
+        session_id: "s-recent".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Migrasi cache redis pembayaran tahap kedua".to_string(),
+        occurred_at: Some(yesterday_iso.clone()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    let _old_user = store.append_event(NewEvent {
+        session_id: "s-old".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "user".to_string(),
+        content_raw: "Migrasi cache redis pembayaran tahap pertama".to_string(),
+        occurred_at: Some(old_iso),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+
+    let retriever = HybridRetriever::new(&store, &NoopEmbedder);
+    let temporal_res = retriever.recall(&RecallQuery::new(
+        "apa migrasi cache redis yang gw kerjakan kemarin?",
+        scope,
+    ))?;
+    let top_temporal = temporal_res
+        .raw_evidence
+        .iter()
+        .max_by(|a, b| a.score.total_cmp(&b.score))
+        .expect("relative temporal match returned without explicit as_of");
+    assert_eq!(top_temporal.id, recent_user.id);
+
+    let scope_auth = ScopeUri::default_personal("eling-user-turn-boost");
+    let assistant_evt = store.append_event(NewEvent {
+        session_id: "s-a".to_string(),
+        scope_uri: scope_auth.clone(),
+        author_id: "assistant".to_string(),
+        content_raw: "OAuth JWT token rotation policy uses short keys".to_string(),
+        occurred_at: Some(yesterday_iso.clone()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    let user_evt = store.append_event(NewEvent {
+        session_id: "s-u".to_string(),
+        scope_uri: scope_auth.clone(),
+        author_id: "user".to_string(),
+        content_raw: "OAuth JWT token rotation policy keeps short keys".to_string(),
+        occurred_at: Some(yesterday_iso.clone()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    store.mark_events_consolidated(
+        &[assistant_evt.id.clone(), user_evt.id.clone()],
+        &yesterday_iso,
+    )?;
+
+    let config = ConsolidatorConfig::new(scope_auth.clone(), None);
+    let consolidator =
+        SleepConsolidator::new(&store, &HeuristicConsolidator, &FAKE_EMBEDDER, config);
+    let _ = consolidator.run_once(7777, |_| false)?;
+
+    let vec_index = store.load_scoped_vectors(&scope_auth, 4)?;
+    let query_vec = FAKE_EMBEDDER.encode("auth oauth jwt");
+    let chunk_hits = vec_index.search_chunks(&query_vec, 5, true);
+    assert_eq!(chunk_hits.len(), 1);
+    assert_eq!(chunk_hits[0].0, user_evt.id);
+
+    let dense_retriever = HybridRetriever::new(&store, &FAKE_EMBEDDER);
+    let recalled = dense_retriever.recall(&RecallQuery::new(
+        "What is my OAuth JWT token rotation policy?",
+        scope_auth,
+    ))?;
+    let top_dense = recalled
+        .raw_evidence
+        .iter()
+        .max_by(|a, b| a.score.total_cmp(&b.score))
+        .expect("dense match returned");
+    assert_eq!(top_dense.id, user_evt.id);
+    assert_ne!(top_dense.id, assistant_evt.id);
+    Ok(())
+}

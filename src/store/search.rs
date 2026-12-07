@@ -198,6 +198,88 @@ pub struct ChunkVectorEntry<'a> {
     pub is_user_chunk: bool,
 }
 
+struct DocVectorRow {
+    record_id: String,
+    kind: CandidateKind,
+    vector: Vec<f32>,
+}
+
+struct ChunkVectorRow {
+    record_id: String,
+    kind: CandidateKind,
+    is_user_chunk: bool,
+    vector: Vec<f32>,
+}
+
+pub struct ScopedVectorIndex {
+    dims: usize,
+    doc_entries: Vec<DocVectorRow>,
+    chunk_entries: Vec<ChunkVectorRow>,
+}
+
+impl ScopedVectorIndex {
+    pub fn total_vectors(&self) -> usize {
+        self.doc_entries.len() + self.chunk_entries.len()
+    }
+
+    pub fn search_docs(
+        &self,
+        query_vector: &[f32],
+        limit: usize,
+    ) -> Vec<(String, CandidateKind, f64)> {
+        if query_vector.len() != self.dims || self.dims == 0 || limit == 0 {
+            return Vec::new();
+        }
+        let normalized_q = normalize_vector(query_vector, None);
+        let mut scored: Vec<(String, CandidateKind, f64)> = Vec::new();
+        for entry in &self.doc_entries {
+            let sim = dot_product_f32(&normalized_q, &entry.vector);
+            if sim > 0.0 {
+                scored.push((entry.record_id.clone(), entry.kind, sim));
+            }
+        }
+        scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+        scored.truncate(limit);
+        scored
+    }
+
+    pub fn search_chunks(
+        &self,
+        query_vector: &[f32],
+        limit: usize,
+        prefer_user_chunks: bool,
+    ) -> Vec<(String, CandidateKind, f64, f64)> {
+        if query_vector.len() != self.dims || self.dims == 0 || limit == 0 {
+            return Vec::new();
+        }
+        let normalized_q = normalize_vector(query_vector, None);
+        let mut agg: HashMap<(String, CandidateKind), (f64, f64)> = HashMap::new();
+        for entry in &self.chunk_entries {
+            let mut sim = dot_product_f32(&normalized_q, &entry.vector);
+            if sim > 0.0 {
+                if prefer_user_chunks && entry.is_user_chunk {
+                    sim = (sim * 1.06).min(1.0);
+                }
+                update_top2(&mut agg, (entry.record_id.clone(), entry.kind), sim);
+            }
+        }
+        let mut ranked: Vec<(String, CandidateKind, f64, f64)> = agg
+            .into_iter()
+            .map(|((id, kind), (b1, b2))| {
+                let top2_mean = if b2 > 0.0 { 0.5 * (b1 + b2) } else { b1 };
+                (id, kind, b1, top2_mean)
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            let sa = 0.80 * a.2 + 0.20 * a.3;
+            let sb = 0.80 * b.2 + 0.20 * b.3;
+            sb.total_cmp(&sa)
+        });
+        ranked.truncate(limit);
+        ranked
+    }
+}
+
 impl MemoryStore {
     pub fn upsert_vector(
         &self,
@@ -484,6 +566,91 @@ impl MemoryStore {
             }
         }
         Ok(results)
+    }
+
+    pub fn load_scoped_vectors(
+        &self,
+        scope_uri: &ScopeUri,
+        dims: usize,
+    ) -> Result<ScopedVectorIndex> {
+        if dims == 0 {
+            return Ok(ScopedVectorIndex {
+                dims: 0,
+                doc_entries: Vec::new(),
+                chunk_entries: Vec::new(),
+            });
+        }
+        let (exact, pattern) = scope_params(scope_uri);
+        let dims_i64 = dims as i64;
+        let expected_bytes = dims * 4;
+
+        let mut doc_entries = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT record_id, record_kind, vector
+                 FROM memory_vectors
+                 WHERE (scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\')
+                   AND dims = ?3",
+            )?;
+            let rows = stmt.query_map(params![exact, pattern, dims_i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (record_id, kind_raw, blob) = row?;
+                if blob.len() != expected_bytes {
+                    continue;
+                }
+                if let Some(kind) = CandidateKind::parse(&kind_raw) {
+                    doc_entries.push(DocVectorRow {
+                        record_id,
+                        kind,
+                        vector: decode_f32_le_bytes(&blob),
+                    });
+                }
+            }
+        }
+
+        let mut chunk_entries = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT record_id, record_kind, is_user_chunk, vector
+                 FROM memory_chunk_vectors
+                 WHERE (scope_uri = ?1 OR scope_uri LIKE ?2 ESCAPE '\\')
+                   AND dims = ?3",
+            )?;
+            let rows = stmt.query_map(params![exact, pattern, dims_i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (record_id, kind_raw, is_user, blob) = row?;
+                if blob.len() != expected_bytes {
+                    continue;
+                }
+                if let Some(kind) = CandidateKind::parse(&kind_raw) {
+                    chunk_entries.push(ChunkVectorRow {
+                        record_id,
+                        kind,
+                        is_user_chunk: is_user != 0,
+                        vector: decode_f32_le_bytes(&blob),
+                    });
+                }
+            }
+        }
+
+        Ok(ScopedVectorIndex {
+            dims,
+            doc_entries,
+            chunk_entries,
+        })
     }
 
     pub fn search_vectors(
@@ -1014,6 +1181,17 @@ fn encode_f32_le(values: &[f32]) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out
+}
+
+fn dot_product_f32(a: &[f32], b: &[f32]) -> f64 {
+    if a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0_f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        dot += f64::from(x) * f64::from(y);
+    }
+    dot
 }
 
 fn dot_product_le_bytes(normalized_query: &[f32], blob: &[u8]) -> f64 {

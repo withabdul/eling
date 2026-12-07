@@ -69,6 +69,7 @@ impl MemoryStore {
             ],
         )?;
 
+        let is_user_author = input.author_id.eq_ignore_ascii_case("user");
         let chunks = chunk_event_content(&input.content_raw, Some(&occurred_at));
         if !chunks.is_empty() {
             let mut chunk_stmt = tx.prepare(
@@ -77,12 +78,13 @@ impl MemoryStore {
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             for chunk in &chunks {
+                let is_user_chunk = chunk.is_user_digest || is_user_author;
                 chunk_stmt.execute(params![
                     id,
                     chunk.chunk_index as i64,
                     CandidateKind::RawEvent.as_str(),
                     input.scope_uri.as_str(),
-                    i64::from(chunk.is_user_digest),
+                    i64::from(is_user_chunk),
                     chunk.fts_text,
                 ])?;
             }

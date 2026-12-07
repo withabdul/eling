@@ -6,13 +6,13 @@ pub mod temporal;
 use std::collections::{HashMap, HashSet};
 
 use crate::core::domain::{
-    normalize_vector, CandidateKind, ItemStatus, MemoryItem, RecallQuery, RecallResult,
+    normalize_vector, now_iso8601, CandidateKind, ItemStatus, MemoryItem, RecallQuery, RecallResult,
     ScoredCandidate,
 };
 use crate::core::error::Result;
 use crate::core::similarity::{jaccard_similarity, meaningful_tokens};
 use crate::http::embedder::Embedder;
-use crate::store::MemoryStore;
+use crate::store::{MemoryStore, ScopedVectorIndex};
 
 pub use expand::{
     content_tokens, document_token_set, expand_query_terms, idf_weighted_coverage,
@@ -24,6 +24,7 @@ pub use temporal::{parse_temporal_intent, temporal_alignment_score, TemporalInte
 
 const RANK_K: f64 = 20.0;
 const READ_NEAR_DUPLICATE_THRESHOLD: f64 = 0.72;
+const MAX_CLUSTER_EXPANSION_VECTORS: usize = 25_000;
 
 type ScoreMap = HashMap<(String, CandidateKind), f64>;
 
@@ -80,18 +81,14 @@ impl<'a> HybridRetriever<'a> {
                 .search_fts_phrases(&query.text, &query.scope_uri, candidate_pool)?;
 
         let query_vector = self.embedder.embed_query(&query.text)?;
-        let (vec_doc_hits, vec_chunk_hits) = match query_vector {
-            Some(ref qvec) => (
-                self.store
-                    .search_vectors(qvec, &query.scope_uri, candidate_pool)?,
-                self.store.search_chunk_vectors(
-                    qvec,
-                    &query.scope_uri,
-                    candidate_pool,
-                    prefer_user_chunks,
-                )?,
-            ),
-            None => (Vec::new(), Vec::new()),
+        let (vec_index, vec_doc_hits, vec_chunk_hits) = match query_vector {
+            Some(ref qvec) => {
+                let index = self.store.load_scoped_vectors(&query.scope_uri, qvec.len())?;
+                let docs = index.search_docs(qvec, candidate_pool);
+                let chunks = index.search_chunks(qvec, candidate_pool, prefer_user_chunks);
+                (Some(index), docs, chunks)
+            }
+            None => (None, Vec::new(), Vec::new()),
         };
 
         let entity_hits =
@@ -169,11 +166,12 @@ impl<'a> HybridRetriever<'a> {
 
         let facets = extract_query_facets(&query.text);
         if !facets.is_empty() {
+            let facet_vec_index = vec_index.as_ref().filter(|_| has_dense);
             self.accumulate_facet_signals(
                 &facets,
                 &query.scope_uri,
                 candidate_pool,
-                has_dense,
+                facet_vec_index,
                 prefer_user_chunks,
                 &mut signals,
             )?;
@@ -284,7 +282,14 @@ impl<'a> HybridRetriever<'a> {
         let idf_map = compute_pool_idf(&q_tokens, &doc_token_sets);
 
         let query_lower = query.text.trim().to_lowercase();
-        let temporal_ref = query.reference_time.as_deref().or(query.as_of.as_deref());
+        let fallback_now;
+        let temporal_ref = match query.reference_time.as_deref().or(query.as_of.as_deref()) {
+            Some(ts) => Some(ts),
+            None => {
+                fallback_now = now_iso8601();
+                Some(fallback_now.as_str())
+            }
+        };
         let temporal_intent = parse_temporal_intent(&query.text, temporal_ref);
 
         for (loaded, doc_tokens) in loaded_active.iter_mut().zip(doc_token_sets.iter()) {
@@ -356,11 +361,11 @@ impl<'a> HybridRetriever<'a> {
 
         let is_recommendation = is_recommendation_query(&query.text);
         if !is_recommendation {
-            if let Some(ref qvec) = query_vector {
+            if let (Some(qvec), Some(index)) = (query_vector.as_ref(), vec_index.as_ref()) {
                 if has_dense && loaded_active.len() >= 3 {
                     let (prf_channel, cluster_channel) = self.compute_prf_and_cluster_channels(
                         qvec,
-                        &query.scope_uri,
+                        index,
                         candidate_pool,
                         prefer_user_chunks,
                         &loaded_active,
@@ -521,7 +526,7 @@ impl<'a> HybridRetriever<'a> {
         facets: &[String],
         scope_uri: &crate::core::domain::ScopeUri,
         candidate_pool: usize,
-        has_dense: bool,
+        vec_index: Option<&ScopedVectorIndex>,
         prefer_user_chunks: bool,
         signals: &mut HashMap<(String, CandidateKind), CandidateSignals>,
     ) -> Result<()> {
@@ -546,20 +551,15 @@ impl<'a> HybridRetriever<'a> {
             }
 
             let mut facet_has_dense = false;
-            if has_dense {
+            if let Some(index) = vec_index {
                 if let Some(ref fvec) = self.embedder.embed_query(facet)? {
-                    for (id, kind, score) in
-                        self.store.search_vectors(fvec, scope_uri, sub_limit)?
-                    {
+                    for (id, kind, score) in index.search_docs(fvec, sub_limit) {
                         sub_signals.entry((id, kind)).or_default().dense_doc = score;
                         facet_has_dense = true;
                     }
-                    for (id, kind, max_s, top2_s) in self.store.search_chunk_vectors(
-                        fvec,
-                        scope_uri,
-                        sub_limit,
-                        prefer_user_chunks,
-                    )? {
+                    for (id, kind, max_s, top2_s) in
+                        index.search_chunks(fvec, sub_limit, prefer_user_chunks)
+                    {
                         let e = sub_signals.entry((id, kind)).or_default();
                         e.dense_chunk_max = max_s;
                         e.dense_chunk_top2 = top2_s;
@@ -598,7 +598,7 @@ impl<'a> HybridRetriever<'a> {
     fn compute_prf_and_cluster_channels(
         &self,
         qvec: &[f32],
-        scope_uri: &crate::core::domain::ScopeUri,
+        vec_index: &ScopedVectorIndex,
         candidate_pool: usize,
         prefer_user_chunks: bool,
         loaded_active: &[LoadedCandidate],
@@ -680,37 +680,30 @@ impl<'a> HybridRetriever<'a> {
         let q_prf = normalize_vector(&blended, None);
 
         let mut prf_signals: HashMap<(String, CandidateKind), CandidateSignals> = HashMap::new();
-        let prf_doc_hits = self
-            .store
-            .search_vectors(&q_prf, scope_uri, candidate_pool)?;
-        for (id, kind, score) in prf_doc_hits {
+        for (id, kind, score) in vec_index.search_docs(&q_prf, candidate_pool) {
             prf_signals.entry((id, kind)).or_default().dense_doc = score;
         }
-        let prf_chunk_hits = self.store.search_chunk_vectors(
-            &q_prf,
-            scope_uri,
-            candidate_pool,
-            prefer_user_chunks,
-        )?;
-        for (id, kind, max_s, top2_s) in prf_chunk_hits {
+        for (id, kind, max_s, top2_s) in
+            vec_index.search_chunks(&q_prf, candidate_pool, prefer_user_chunks)
+        {
             let e = prf_signals.entry((id, kind)).or_default();
             e.dense_chunk_max = max_s;
             e.dense_chunk_top2 = top2_s;
         }
         let prf_channel = compute_dense_channel(&prf_signals);
 
+        if vec_index.total_vectors() > MAX_CLUSTER_EXPANSION_VECTORS {
+            return Ok((prf_channel, HashMap::new()));
+        }
+
         let mut per_anchor_aff: HashMap<(String, CandidateKind), HashMap<usize, f64>> =
             HashMap::new();
         for (anchor_idx, anchor_key, anchor_vec, weight) in
             anchors.iter().chain(extra_anchor_vecs.iter())
         {
-            let chunk_hits = self.store.search_chunk_vectors(
-                anchor_vec,
-                scope_uri,
-                candidate_pool,
-                prefer_user_chunks,
-            )?;
-            for (id, kind, max_s, _) in chunk_hits {
+            for (id, kind, max_s, _) in
+                vec_index.search_chunks(anchor_vec, candidate_pool, prefer_user_chunks)
+            {
                 let key = (id, kind);
                 if key == *anchor_key || max_s < 0.60 {
                     continue;
@@ -725,10 +718,7 @@ impl<'a> HybridRetriever<'a> {
                     *entry = aff;
                 }
             }
-            let doc_hits = self
-                .store
-                .search_vectors(anchor_vec, scope_uri, candidate_pool)?;
-            for (id, kind, sim) in doc_hits {
+            for (id, kind, sim) in vec_index.search_docs(anchor_vec, candidate_pool) {
                 let key = (id, kind);
                 if key == *anchor_key || sim < 0.66 {
                     continue;
@@ -808,14 +798,23 @@ fn is_first_person_user_query(query: &str) -> bool {
         "your recommendation",
         "your suggestion",
         "assistant",
+        "kamu rekomendasikan",
+        "kamu sarankan",
+        "yang kamu sebut",
     ] {
         if lower.contains(assistant_cue) {
             return false;
         }
     }
-    lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| matches!(w, "i" | "my" | "me" | "mine" | "myself" | "saya" | "aku"))
+    for word in lower.split(|c: char| !c.is_alphanumeric()) {
+        if matches!(
+            word,
+            "i" | "my" | "me" | "mine" | "myself" | "saya" | "aku" | "gw" | "gue" | "gua"
+        ) {
+            return true;
+        }
+    }
+    false
 }
 
 fn rank_decay(rank: usize) -> f64 {

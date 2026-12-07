@@ -179,8 +179,9 @@ fn extract_month_windows(
     ref_dt: Option<DateTime<Utc>>,
     intent: &mut TemporalIntent,
 ) {
-    let ref_year = ref_dt.map(|d| d.year()).unwrap_or(2023);
-    let ref_month = ref_dt.map(|d| d.month()).unwrap_or(12);
+    let anchor = ref_dt.unwrap_or_else(Utc::now);
+    let ref_year = anchor.year();
+    let ref_month = anchor.month();
 
     for (idx, word) in words.iter().enumerate() {
         let Some(month) = parse_month_word(word) else {
@@ -255,7 +256,10 @@ fn extract_relative_windows(
         return;
     };
 
-    if lower.contains("day before yesterday") {
+    let (matched_id_weeks_ago, matched_id_months_ago) =
+        extract_indonesian_ago_windows(words, now_dt, intent);
+
+    if lower.contains("day before yesterday") || lower.contains("kemarin lusa") {
         intent.windows.push(TemporalWindow {
             start: now_dt - Duration::days(3),
             end: now_dt - Duration::days(1),
@@ -287,7 +291,7 @@ fn extract_relative_windows(
         || lower.contains("past week")
         || lower.contains("a week ago")
         || lower.contains("one week ago")
-        || lower.contains("minggu lalu")
+        || (!matched_id_weeks_ago && lower.contains("minggu lalu"))
     {
         intent.windows.push(TemporalWindow {
             start: now_dt - Duration::days(11),
@@ -323,7 +327,7 @@ fn extract_relative_windows(
         || lower.contains("past month")
         || lower.contains("a month ago")
         || lower.contains("one month ago")
-        || lower.contains("bulan lalu")
+        || (!matched_id_months_ago && lower.contains("bulan lalu"))
     {
         let (prev_y, prev_m) = if now_dt.month() == 1 {
             (now_dt.year() - 1, 12)
@@ -431,9 +435,66 @@ fn extract_relative_windows(
     }
 }
 
+fn extract_indonesian_ago_windows(
+    words: &[String],
+    now_dt: DateTime<Utc>,
+    intent: &mut TemporalIntent,
+) -> (bool, bool) {
+    let mut matched_weeks = false;
+    let mut matched_months = false;
+    for idx in 0..words.len() {
+        if words[idx] != "lalu" {
+            continue;
+        }
+        let unit_idx = if idx >= 1 && words[idx - 1] == "yang" {
+            if idx < 3 {
+                continue;
+            }
+            idx - 2
+        } else if idx >= 2 {
+            idx - 1
+        } else {
+            continue;
+        };
+        let qty_idx = unit_idx - 1;
+        let Some(n) = parse_small_quantity(&words[qty_idx]) else {
+            continue;
+        };
+        let (center_days, pad_days, half_w) = match words[unit_idx].as_str() {
+            "hari" => (n, (n / 3).max(2), 3.5),
+            "minggu" => {
+                matched_weeks = true;
+                (n * 7, 5, 6.0)
+            }
+            "bulan" => {
+                matched_months = true;
+                (n * 30, 12, 14.0)
+            }
+            "tahun" => (n * 365, 45, 45.0),
+            _ => continue,
+        };
+        let center = now_dt - Duration::days(center_days);
+        intent.windows.push(TemporalWindow {
+            start: center - Duration::days(pad_days),
+            end: center + Duration::days(pad_days),
+            half_width_days: half_w,
+            month_hint: None,
+            is_range_filter: false,
+        });
+    }
+    (matched_weeks, matched_months)
+}
+
 fn extract_weekdays(words: &[String], intent: &mut TemporalIntent) {
-    for word in words {
-        if let Some(wd) = parse_weekday_word(word) {
+    for (idx, word) in words.iter().enumerate() {
+        let wd = parse_weekday_word(word).or_else(|| {
+            if word == "minggu" && idx > 0 && words[idx - 1] == "hari" {
+                Some(Weekday::Sun)
+            } else {
+                None
+            }
+        });
+        if let Some(wd) = wd {
             if !intent.target_weekdays.contains(&wd) {
                 intent.target_weekdays.push(wd);
             }
@@ -443,12 +504,12 @@ fn extract_weekdays(words: &[String], intent: &mut TemporalIntent) {
 
 fn parse_weekday_word(word: &str) -> Option<Weekday> {
     match word {
-        "monday" => Some(Weekday::Mon),
-        "tuesday" => Some(Weekday::Tue),
-        "wednesday" => Some(Weekday::Wed),
-        "thursday" => Some(Weekday::Thu),
-        "friday" => Some(Weekday::Fri),
-        "saturday" => Some(Weekday::Sat),
+        "monday" | "senin" => Some(Weekday::Mon),
+        "tuesday" | "selasa" => Some(Weekday::Tue),
+        "wednesday" | "rabu" => Some(Weekday::Wed),
+        "thursday" | "kamis" => Some(Weekday::Thu),
+        "friday" | "jumat" => Some(Weekday::Fri),
+        "saturday" | "sabtu" => Some(Weekday::Sat),
         "sunday" => Some(Weekday::Sun),
         _ => None,
     }
@@ -477,18 +538,18 @@ fn is_month_preposition(word: &str) -> bool {
 
 fn parse_month_word(word: &str) -> Option<u32> {
     match word {
-        "january" | "jan" => Some(1),
-        "february" | "feb" => Some(2),
-        "march" | "mar" => Some(3),
+        "january" | "jan" | "januari" => Some(1),
+        "february" | "feb" | "februari" => Some(2),
+        "march" | "mar" | "maret" => Some(3),
         "april" | "apr" => Some(4),
-        "may" => Some(5),
-        "june" | "jun" => Some(6),
-        "july" | "jul" => Some(7),
-        "august" | "aug" => Some(8),
+        "may" | "mei" => Some(5),
+        "june" | "jun" | "juni" => Some(6),
+        "july" | "jul" | "juli" => Some(7),
+        "august" | "aug" | "agustus" | "agu" => Some(8),
         "september" | "sep" | "sept" => Some(9),
-        "october" | "oct" => Some(10),
+        "october" | "oct" | "oktober" | "okt" => Some(10),
         "november" | "nov" => Some(11),
-        "december" | "dec" => Some(12),
+        "december" | "dec" | "desember" | "des" => Some(12),
         _ => None,
     }
 }
@@ -544,18 +605,18 @@ fn parse_small_quantity(word: &str) -> Option<i64> {
         }
     }
     match word {
-        "a" | "an" | "one" => Some(1),
-        "two" | "couple" => Some(2),
-        "three" | "few" => Some(3),
-        "four" | "several" => Some(4),
-        "five" => Some(5),
-        "six" => Some(6),
-        "seven" => Some(7),
-        "eight" => Some(8),
-        "nine" => Some(9),
-        "ten" => Some(10),
-        "eleven" => Some(11),
-        "twelve" => Some(12),
+        "a" | "an" | "one" | "satu" => Some(1),
+        "two" | "couple" | "dua" => Some(2),
+        "three" | "few" | "tiga" | "beberapa" => Some(3),
+        "four" | "several" | "empat" => Some(4),
+        "five" | "lima" => Some(5),
+        "six" | "enam" => Some(6),
+        "seven" | "tujuh" => Some(7),
+        "eight" | "delapan" => Some(8),
+        "nine" | "sembilan" => Some(9),
+        "ten" | "sepuluh" => Some(10),
+        "eleven" | "sebelas" => Some(11),
+        "twelve" | "duabelas" => Some(12),
         _ => None,
     }
 }
@@ -624,5 +685,37 @@ mod tests {
             "Finished Dune",
         );
         assert!((in_may - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resolves_indonesian_relative_dates_and_weekdays() {
+        let two_weeks = parse_temporal_intent(
+            "Apa yang aku kerjakan 2 minggu yang lalu?",
+            Some("2026-12-07T09:00:00Z"),
+        );
+        assert_eq!(two_weeks.windows.len(), 1);
+        assert!(two_weeks.target_weekdays.is_empty());
+
+        let match_2w = temporal_alignment_score(
+            &two_weeks,
+            "2026-11-23T10:00:00Z",
+            Some("2026-12-07T09:00:00Z"),
+            "Refactor retrieval pipeline",
+        );
+        let match_1w = temporal_alignment_score(
+            &two_weeks,
+            "2026-11-30T10:00:00Z",
+            Some("2026-12-07T09:00:00Z"),
+            "Other task",
+        );
+        assert!(match_2w > 0.9);
+        assert!(match_2w > match_1w);
+
+        let sunday = parse_temporal_intent(
+            "Catatan hari minggu di bulan Mei",
+            Some("2026-06-10T12:00:00Z"),
+        );
+        assert!(sunday.target_weekdays.contains(&Weekday::Sun));
+        assert!(!sunday.windows.is_empty());
     }
 }

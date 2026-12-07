@@ -264,6 +264,10 @@ impl<'a> SleepConsolidator<'a> {
                         }
                     }
                     if kind == CandidateKind::RawEvent {
+                        let is_user_author = self
+                            .store
+                            .get_event(&record_id)?
+                            .is_some_and(|e| e.author_id.eq_ignore_ascii_case("user"));
                         let chunks = chunk_event_for_embedding(&raw_content);
                         if chunks.len() > 1 {
                             let chunk_inputs: Vec<String> = chunks
@@ -281,7 +285,8 @@ impl<'a> SleepConsolidator<'a> {
                                     .iter()
                                     .zip(chunk_vecs)
                                     .filter_map(|(c, v)| {
-                                        v.map(|vec| (c.chunk_index, c.is_user_digest, vec))
+                                        let is_user = c.is_user_digest || is_user_author;
+                                        v.map(|vec| (c.chunk_index, is_user, vec))
                                     })
                                     .collect();
                                 let entries: Vec<ChunkVectorEntry<'_>> = pairs
@@ -301,6 +306,21 @@ impl<'a> SleepConsolidator<'a> {
                                         "eling warning: failed to store chunk vectors for {record_id}: {err}"
                                     );
                                 }
+                            }
+                        } else if is_user_author {
+                            let entry = ChunkVectorEntry {
+                                record_id: &record_id,
+                                chunk_index: 0,
+                                record_kind: CandidateKind::RawEvent,
+                                scope_uri: &scope,
+                                model_name: self.embedder.model_name(),
+                                vector: vec.as_slice(),
+                                is_user_chunk: true,
+                            };
+                            if let Err(err) = self.store.upsert_chunk_vector(&entry) {
+                                eprintln!(
+                                    "eling warning: failed to store user chunk vector for {record_id}: {err}"
+                                );
                             }
                         }
                     }
