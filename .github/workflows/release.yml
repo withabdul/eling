@@ -50,8 +50,7 @@ jobs:
         if: matrix.archive_ext == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p dist/eling/bin dist/eling/rules
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" dist/eling/bin/
+          mkdir -p dist/eling/rules
           cp plugin/plugin.json dist/eling/
           cp plugin/hooks.unix.json dist/eling/hooks.json
           cp plugin/mcp_config.unix.json dist/eling/mcp_config.json
@@ -67,8 +66,7 @@ jobs:
         if: matrix.archive_ext == 'zip'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/eling/bin, dist/eling/rules | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" dist/eling/bin/
+          New-Item -ItemType Directory -Force -Path dist/eling/rules | Out-Null
           Copy-Item plugin/plugin.json dist/eling/
           Copy-Item plugin/hooks.windows.json dist/eling/hooks.json
           Copy-Item plugin/mcp_config.windows.json dist/eling/mcp_config.json

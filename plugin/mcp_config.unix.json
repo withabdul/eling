@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "eling": {
-      "command": "./bin/eling",
+      "command": "eling",
       "args": ["mcp"]
     }
   }

@@ -3,21 +3,21 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": ".\\bin\\eling.exe hook session-start",
+        "command": "eling hook session-start",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": ".\\bin\\eling.exe hook pre-invocation",
+        "command": "eling hook pre-invocation",
         "timeout": 5
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": ".\\bin\\eling.exe hook stop",
+        "command": "eling hook stop",
         "timeout": 5
       }
     ],
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": ".\\bin\\eling.exe hook post-tool-use",
+            "command": "eling hook post-tool-use",
             "timeout": 5
           }
         ]

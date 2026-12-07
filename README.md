@@ -99,13 +99,14 @@ flowchart TD
 
 #### Antigravity Plugin (Native)
 
-Download `eling-<target>.zip` (or `.tar.gz`) from GitHub Releases and extract the `eling/` folder into:
+1. Install the centralized `eling` binary into `~/.eling/bin/` (and add `~/.eling/bin` to your `PATH`) from `eling-cli-<target>.zip` (or `.tar.gz`).
+2. Download `eling-<target>.zip` (or `.tar.gz`) from GitHub Releases and extract the `eling/` plugin config folder into:
 
 ```text
 ~/.gemini/config/plugins/eling/
 ```
 
-The plugin automatically wires lifecycle hooks (`SessionStart`, `PreInvocation`, `Stop`, `PostToolUse`), MCP (`eling mcp`), and `rules/AGENTS.md`.
+The plugin automatically wires lifecycle hooks (`SessionStart`, `PreInvocation`, `Stop`, `PostToolUse`), MCP (`eling mcp`), and `rules/AGENTS.md` using the single centralized `eling` binary.
 
 #### Multi-Harness Standalone (`Codex CLI`, `Cursor`, `OpenCode`, Any MCP Client)
 
