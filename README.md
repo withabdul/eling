@@ -11,6 +11,8 @@
 
 *Eling* (Javanese for *"to remember / stay mindful"*) gives personal AI assistants and coding agents reliable long-term memory without cloud lock-in, heavy vector databases, or expensive per-message LLM write calls.
 
+> **Full Documentation:** Browse the complete guides in **[`docs/README.md`](docs/README.md)** — [Getting Started](docs/getting-started.md) · [Architecture](docs/architecture.md) · [Retrieval & Sleep](docs/retrieval-and-sleep.md) · [Spaces & Governance](docs/spaces-and-governance.md) · [CLI & MCP](docs/cli-and-mcp.md) · [Integrations](docs/integrations.md) · [Configuration](docs/configuration.md) · [Development](docs/development.md).
+
 ---
 
 ## Why `eling` Exists (For Humans)
@@ -297,6 +299,23 @@ tests/
 ├── core_tests.rs        # Store, retrieval, fast-path, sleep curation, hooks, and MCP tests
 └── eval_harness.rs      # 50-case LongMemEval-style suite + 15 adversarial rule probes
 ```
+
+---
+
+## Documentation
+
+Detailed guides live in [`docs/`](docs/README.md):
+
+- **[Documentation Hub (`docs/README.md`)](docs/README.md)** — Reading paths and complete guide index.
+- **[Getting Started](docs/getting-started.md)** — Installation, centralized `~/.eling/` layout, 5-minute CLI quickstart, EN/ID fast-path directives, and legacy DB migration.
+- **[Architecture](docs/architecture.md)** — Split-Plane architecture (`L0`/`L1`/`AGENTS.md`), SQLite WAL schema, module map, and core runtime invariants.
+- **[Retrieval & Sleep Pipeline](docs/retrieval-and-sleep.md)** — 3-path hybrid recall, scoring formulas, time-travel, delta injection, one-shot sleep consolidation, Decisions API, and hard-scrub unlearning.
+- **[Spaces, Provenance & Governance](docs/spaces-and-governance.md)** — Scope URIs, Write-Single / Read-Merge, author trust decay, verifier-gated shared writes, anti-poisoning, Deterministic CRT, and manual curation.
+- **[CLI & MCP Reference](docs/cli-and-mcp.md)** — Full CLI flags/subcommands and all 8 JSON-RPC 2.0 stdio MCP tools (`eling mcp`).
+- **[Harness Integrations](docs/integrations.md)** — Antigravity, Codex CLI, Cursor, OpenCode, generic MCP clients, and lifecycle hook protocols.
+- **[Configuration & Troubleshooting](docs/configuration.md)** — `~/.eling/config.json`, `.eling.json`, full environment variable reference, embedding provider playbooks, and FAQ.
+- **[Development & Benchmarks](docs/development.md)** — Building, feature flags (`local-onnx`), unit/integration/eval tests, LongMemEval-S benchmarks, and CI/CD.
+- **[Domain Glossary](GLOSSARY.md)** — Canonical terminology across the codebase.
 
 ---
 

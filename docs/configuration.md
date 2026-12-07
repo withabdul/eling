@@ -1,0 +1,185 @@
+# Configuration & Troubleshooting
+
+Eling works out of the box with zero configuration (`~/.eling/memory.db`, `personal` space, FTS5-only offline recall, heuristic sleep consolidation). This guide covers config files, environment variables, provider setups, and troubleshooting.
+
+---
+
+## 1. Configuration Files & Precedence
+
+### Global Config (`~/.eling/config.json`)
+
+Optional user-wide defaults loaded by `load_global_config` (`src/core/config.rs`):
+
+```json
+{
+  "default_author": "abdul",
+  "default_space": "personal",
+  "db_path": "/home/abdul/.eling/memory.db"
+}
+```
+
+### Workspace Config (`.eling.json`)
+
+Optional per-repository config discovered by walking upward from the current working directory (or hook `workspacePaths[0]` / `cwd`):
+
+```json
+{
+  "space": "acme",
+  "project": "billing-api",
+  "read_spaces": ["acme", "personal"],
+  "author": "abdul"
+}
+```
+
+Create it via `eling space init <space> [--project <slug>] [--read-space <space> ...] [--author <id>]`.
+
+### Precedence Rules (Highest to Lowest)
+
+| Setting | Resolution Order |
+|---|---|
+| **Database Path** | `--db` → `ELING_DB_PATH` → `~/.eling/config.json` (`db_path`) → `~/.eling/memory.db` (fallback `eling.db` if no home dir) |
+| **Standing Rules Path** | `--rules-md` → `ELING_RULES_PATH` → `$PLUGIN_ROOT/rules/AGENTS.md` → `~/.eling/AGENTS.md` |
+| **Scope URI** | `--scope` → `ELING_SCOPE_URI` → derived `space:<space>/proj:<project>` |
+| **Space** | `--space` → `ELING_SPACE` → `.eling.json` (`space`) → `~/.eling/config.json` (`default_space`) → `personal` |
+| **Project Slug** | `.eling.json` (`project`) → basename of `cwd` / workspace path → `default` |
+| **Author ID** | CLI/tool `--author` → `ELING_AUTHOR` → `.eling.json` (`author`) → `~/.eling/config.json` (`default_author`) → `USER` / `USERNAME` → `me` |
+
+---
+
+## 2. Complete Environment Variable Reference
+
+### Storage, Rules & Scope
+
+| Variable | Default | Description |
+|---|---|---|
+| `ELING_DB_PATH` | `~/.eling/memory.db` | Centralized SQLite database file path |
+| `ELING_RULES_PATH` | `$PLUGIN_ROOT/rules/AGENTS.md`, then `~/.eling/AGENTS.md` | Output path for bounded static standing rules |
+| `ELING_SCOPE_URI` | Auto-derived | Explicit Scope URI override (disables auto Read-Merge) |
+| `ELING_SPACE` | `personal` | Active space slug override |
+| `ELING_AUTHOR` | OS user / `me` | Active provenance `author_id` override |
+
+### Embedding Provider (`src/http/embedder.rs`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `ELING_EMBED_PROVIDER` | `none` | `ollama`, `openai` (or `openai-compatible`), `onnx` / `local-onnx` (requires `--features local-onnx`), or `none` |
+| `ELING_EMBED_MODEL` | `embeddinggemma-2` | Model identifier (models containing `gemma` automatically apply EmbeddingGemma task prefixes) |
+| `ELING_EMBED_URL` | `http://127.0.0.1:11434` (`ollama`) / `https://api.openai.com/v1` (`openai`) | Base URL for embedding HTTP API |
+| `ELING_EMBED_API_KEY` | *(unset)* | Optional Bearer token for OpenAI-compatible endpoints |
+| `ELING_EMBED_DIMS` | *(full model dims)* | Optional Matryoshka truncation dimension (e.g. `256`, `512`, `768`); vectors are re-normalized after truncation |
+| `ELING_EMBED_TIMEOUT_MS` | `150` (hook / fail-open), `15000` (strict) | Query embedding timeout budget in milliseconds |
+| `ELING_SLEEP_EMBED_TIMEOUT_MS` | `max(ELING_EMBED_TIMEOUT_MS, 15000)` | Timeout budget (ms) for batch document embedding during `eling sleep` |
+
+### Sleep Consolidation LLM (`src/http/llm.rs`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `ELING_LLM_PROVIDER` | `heuristic` | `heuristic` (zero-API), `gemini`, or `openai` (`openai-compatible`) |
+| `ELING_LLM_MODEL` | `gemini-2.5-flash-lite` (`gemini`) / `gpt-4o-mini` (`openai`) | Model used for off-path sleep extraction and optional cluster folding |
+| `ELING_LLM_URL` | Provider default | Optional custom API base URL |
+| `ELING_LLM_API_KEY` | Falls back to `GEMINI_API_KEY`, then `OPENAI_API_KEY` | API key for sleep LLM calls (falls back to `heuristic` if missing) |
+| `ELING_LLM_TIMEOUT_MS` | `20000` | Request timeout budget in milliseconds |
+
+### System One Decisions API (`src/http/decision/mod.rs`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `ELING_DECISION_PROVIDER` | `heuristic` | `heuristic` (zero-API), `gemini`, `jev`, or `http` |
+| `ELING_DECISION_MODEL` | `gemini-decision-1` / `jev-latest` / `default` | Model name sent to Decisions API |
+| `ELING_DECISION_URL` | Provider default | Base URL (required for `http`) |
+| `ELING_DECISION_API_KEY` | Falls back to `GEMINI_API_KEY` (`gemini`) or `JEV_API_KEY` (`jev`) | API key / optional Bearer token |
+| `ELING_DECISION_TIMEOUT_MS` | `5000` | Timeout budget in ms (fails open to `heuristic`) |
+| `ELING_DECISION_PREINVOCATION_FILTER` | `false` | Opt-in `PreInvocation` recall candidate filter/reranker (`1`/`true`/`yes`/`on`) |
+
+### Sleep Consolidation Tuning (`src/sleep/mod.rs`, `src/hooks/mod.rs`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `ELING_SLEEP_WATERMARK_TOKENS` | `15000` | Unconsolidated token count that triggers detached sleep on `Stop` |
+| `ELING_SLEEP_SEMANTIC_DEDUP` | `false` | Opt-in semantic deduplication across embedded active items during sleep |
+| `ELING_SLEEP_SEMANTIC_DEDUP_THRESHOLD` | `0.88` | Cosine similarity threshold for semantic deduplication (clamped `0.50..0.999`) |
+| `ELING_SLEEP_LLM_FOLD` | `false` | Opt-in LLM summarization for same-day episodic note clusters |
+
+---
+
+## 3. Embedding Provider Playbooks
+
+### Mode 1: FTS5-Only (Default — Zero GPU, Zero External Service)
+
+```bash
+export ELING_EMBED_PROVIDER=none
+```
+
+Achieves `98.0% R@5` on LongMemEval-S with sub-millisecond indexing and zero external dependencies.
+
+### Mode 2: Local Ollama (`embeddinggemma-2`)
+
+```bash
+ollama pull embeddinggemma-2
+export ELING_EMBED_PROVIDER=ollama
+export ELING_EMBED_URL=http://127.0.0.1:11434
+export ELING_EMBED_MODEL=embeddinggemma-2
+export ELING_EMBED_TIMEOUT_MS=250
+```
+
+Backfill vectors for existing memories:
+
+```bash
+eling sleep --json
+```
+
+### Mode 3: Local `llama-server` (OpenAI-Compatible, Used in Benchmarks)
+
+```bash
+llama-server -hf unsloth/embeddinggemma-2-GGUF:UD-Q4_K_XL --no-mmproj --embeddings --host 127.0.0.1 --port 8080 -c 8192 -b 8192 -ub 8192
+```
+
+```bash
+export ELING_EMBED_PROVIDER=openai-compatible
+export ELING_EMBED_URL=http://127.0.0.1:8080/v1
+export ELING_EMBED_MODEL=embeddinggemma-2
+export ELING_EMBED_TIMEOUT_MS=300
+```
+
+### Mode 4: Embedded Local ONNX (Zero Daemon)
+
+Build with `--features local-onnx`, then set:
+
+```bash
+export ELING_EMBED_PROVIDER=onnx
+```
+
+Uses `fastembed`'s `EmbeddingGemma300MQ4` model (`embeddinggemma-300m-q4-onnx`) in-process.
+
+### Switching Models or Changing `ELING_EMBED_DIMS`
+
+Because `ScopedVectorIndex` filters vectors matching the active query dimension, whenever you switch embedding models or change `ELING_EMBED_DIMS`, clear and rebuild all stored vectors:
+
+```bash
+eling sleep --reembed --json
+```
+
+---
+
+## 4. Troubleshooting & FAQ
+
+### `eling` is not recognized by my coding agent
+- Confirm `~/.eling/bin` (or `%USERPROFILE%\.eling\bin`) is on your **system/user `PATH`** (not only a temporary terminal session) and restart your IDE/agent so it inherits the updated `PATH`.
+- Verify with `eling --version`.
+
+### Recall returns no dense matches even with Ollama / `llama-server` running
+1. Check `ELING_EMBED_PROVIDER` is not `none` and `ELING_EMBED_URL` points to the right host/port (`http://127.0.0.1:11434` for Ollama; `http://127.0.0.1:8080/v1` for `llama-server`).
+2. Check timeout budget: local CPU embeddings may take >150 ms on cold start. Raise `ELING_EMBED_TIMEOUT_MS=400`.
+3. Run `eling sleep --json` and inspect `vectors_backfilled`. Remember Eling is zero-LLM/zero-embed on the write path — document vectors are populated during `sleep`.
+
+### `eling sleep` returned `acquired_lease: false`
+Another `eling sleep` worker holds the active `sleep_consolidator` lease (`TTL = 180s`). Wait for it to finish; if the previous process crashed, Eling automatically reclaims the lease once the PID is no longer alive.
+
+### A standing rule I mentioned in chat did not get promoted in a team space
+In shared spaces (`space:<team>/...`), `standing_rule`, `semantic_fact`, and `procedural_skill` require `user_confirmed` or `tool_verified` status. Use a fast-path directive (`Remember: ...` / `Always ...`), `eling ingest --verified`, `memory_remember`, or promote the item via `eling review approve <id>`.
+
+### Two team rules conflict and neither overwrote the other
+Deterministic CRT marks overlapping cross-author claims within `|Δscore| < 0.12` as `CONTESTED` to prevent silent data loss. Run `eling conflicts` or `eling review list --status contested`, inspect with `eling review inspect <id>`, and settle with `eling review resolve <winner_id>`.
+
+### Where are my logs or warnings?
+Eling writes operational warnings (fail-open embedding timeouts, invalid hook payloads, LLM fallbacks) to `stderr` so `stdout` always stays clean JSON for hooks and JSON-RPC for MCP.

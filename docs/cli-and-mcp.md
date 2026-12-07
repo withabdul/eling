@@ -1,0 +1,307 @@
+# CLI & MCP Reference
+
+Eling exposes the same centralized memory engine through two interfaces: the `eling` CLI (`src/main.rs`, `src/cli_review.rs`) and a stdio JSON-RPC 2.0 MCP server (`eling mcp`, `src/mcp/`).
+
+---
+
+## 1. CLI Global Options
+
+These flags apply before any subcommand and override environment variables and config files:
+
+| Flag | Environment Variable | Default | Description |
+|---|---|---|---|
+| `--db <PATH>` | `ELING_DB_PATH` | `~/.eling/memory.db` (or `db_path` in `~/.eling/config.json`) | SQLite database file path |
+| `--rules-md <PATH>` | `ELING_RULES_PATH` | `$PLUGIN_ROOT/rules/AGENTS.md`, then `~/.eling/AGENTS.md` | Target path for auto-generated standing rules |
+| `--scope <URI>` | `ELING_SCOPE_URI` | Auto-derived `space:<space>/proj:<cwd>` | Explicit Scope URI override (disables auto Read-Merge) |
+| `--space <NAME>` | `ELING_SPACE` | `.eling.json` → `~/.eling/config.json` → `personal` | Active space namespace |
+| `--author <ID>` | `ELING_AUTHOR` | `.eling.json` → `~/.eling/config.json` → OS user → `me` | Provenance author identifier |
+
+---
+
+## 2. CLI Subcommands
+
+### `eling ingest`
+
+Append a verbatim raw event to the `L0` ledger (`zero-LLM` write). Prints the stored `MemoryEvent` JSON.
+
+```bash
+eling ingest [OPTIONS] <TEXT>
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--author <ID>` | Resolved author | Override event `author_id` |
+| `--role <ROLE>` | Inferred from author | Actor role: `user`, `assistant`, `tool`, `tool_error`, `system` |
+| `--session <ID>` | `cli-session` | Session or conversation identifier |
+| `--occurred-at <ISO-8601>` | Current UTC time | Explicit event timestamp |
+| `--verified` | `false` | Marks event as `user_confirmed` instead of `unverified` |
+
+### `eling recall`
+
+Run 3-path hybrid recall (FTS5 + dense vectors + entity graph + facets + SQE + literal fallback + temporal boost).
+
+```bash
+eling recall [OPTIONS] <QUERY>
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--author-filter <ID>` | *(none)* | Restrict results to one author |
+| `--no-merge` | `false` | Search only `write_scope` instead of all `read_scopes` |
+| `--as-of <ISO-8601>` | *(none)* | Point-in-time historical recall (time-travel) |
+| `--limit <N>` | `10` | Maximum number of ranked results |
+| `--recent <N>` | `3` | Number of recent raw turns to include |
+| `--json` | `false` | Print structured `RecallResult` JSON instead of rendered prompt blocks |
+
+### `eling grep`
+
+Exact literal or `*` glob search over raw verbatim `L0` events. Ideal for error codes, file paths, and code symbols.
+
+```bash
+eling grep [OPTIONS] <PATTERN>
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--no-merge` | `false` | Search only `write_scope` |
+| `--case-sensitive` | `false` | Enable case-sensitive matching |
+| `--limit <N>` | `20` | Maximum matches to return |
+| `--json` | `false` | Print matching `MemoryEvent[]` JSON |
+
+### `eling forget`
+
+Transactionally scrub matching `L0` events, dependent `L1` items (with lineage repair), FTS5 rows, vectors, graph links, and sync `AGENTS.md`. Prints `ForgetReport` JSON.
+
+```bash
+eling forget <QUERY>
+```
+
+### `eling timeline`
+
+Inspect chronological verbatim `L0` events as JSON.
+
+```bash
+eling timeline [OPTIONS]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--author-filter <ID>` | *(none)* | Filter events by `author_id` |
+| `--no-merge` | `false` | Restrict to `write_scope` |
+| `--since <ISO-8601>` | *(none)* | Inclusive lower timestamp bound |
+| `--until <ISO-8601>` | *(none)* | Inclusive upper timestamp bound |
+| `--limit <N>` | `25` | Maximum events to return |
+
+### `eling sleep`
+
+Run a lease-guarded one-shot consolidation cycle manually.
+
+```bash
+eling sleep [OPTIONS]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--batch-limit <N>` | `100` | Maximum unconsolidated events to process |
+| `--reembed` | `false` | Clear stored vectors and backfill up to `10,000` records with active model/dims |
+| `--semantic-dedup` | `false` (or `ELING_SLEEP_SEMANTIC_DEDUP`) | Enable cosine-similarity deduplication across active items |
+| `--llm-fold` | `false` (or `ELING_SLEEP_LLM_FOLD`) | Enable LLM-assisted summarization for same-day episodic note clusters |
+| `--json` | `false` | Print `SleepReport` JSON |
+
+### `eling review`
+
+Manual curation workflow for unverified and contested items.
+
+```bash
+eling review list [--status review|unverified|contested|active|all] [--item-type <TYPE>] [--author-filter <ID>] [--no-merge] [--limit 25] [--json]
+eling review inspect <ID> [--json]
+eling review approve <ID> [--content <TEXT>] [--item-type <TYPE>] [--json]
+eling review edit <ID> [--content <TEXT>] [--item-type <TYPE>] [--verified true|false] [--json]
+eling review reject <ID> [--purge] [--json]
+eling review resolve <WINNER_ID> [--loser <ID> ...] [--content <TEXT>] [--json]
+```
+
+Supported `--item-type` values: `standing_rule`, `preference`, `semantic_fact`, `procedural_skill`, `episodic_note`.
+
+### `eling rules-sync`
+
+Regenerate `AGENTS.md` from active standing rules and preferences (`--rules-md` or `rules/AGENTS.md`).
+
+```bash
+eling rules-sync
+```
+
+### `eling migrate-db`
+
+Import an older per-plugin SQLite database into the active centralized database (`~/.eling/memory.db`) transactionally.
+
+```bash
+eling migrate-db <SOURCE_DB_PATH> [--rewrite-legacy-scope]
+```
+
+- `--rewrite-legacy-scope`: Rewrites `user:me/...` scopes to `space:personal/...`.
+
+### `eling space`
+
+Inspect or initialize workspace spaces:
+
+```bash
+eling space show
+eling space list
+eling space init <NAME> [--project <SLUG>] [--read-space <SPACE> ...] [--author <ID>]
+```
+
+### `eling trust` & `eling conflicts`
+
+```bash
+eling trust [--limit 50]
+eling conflicts [--no-merge] [--limit 25]
+```
+
+### `eling hook`
+
+Lifecycle hook entry point invoked by coding-agent harnesses (reads JSON payload from `stdin`, writes harness-specific JSON response to `stdout`):
+
+```bash
+eling hook [--harness antigravity|codex|cursor] <session-start|pre-invocation|stop|post-tool-use>
+```
+
+### `eling mcp`
+
+Start the stdio JSON-RPC 2.0 MCP server:
+
+```bash
+eling mcp
+```
+
+---
+
+## 3. MCP Server Reference (`eling mcp`)
+
+`eling mcp` serves newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` implementing MCP protocol version `2025-03-26` (`src/mcp/mod.rs`).
+
+### Supported JSON-RPC Methods
+
+- `initialize` → returns `protocolVersion: "2025-03-26"`, `capabilities: { "tools": {} }`, `serverInfo: { "name": "eling", "version": "0.5.0" }`.
+- `ping` → returns `{}`.
+- `tools/list` → returns all 8 tool definitions.
+- `tools/call` → executes a tool and returns `{ "content": [{ "type": "text", "text": "..." }], "isError": false|true }`.
+
+### Default MCP Scope Behavior
+
+- If `--scope` / `ELING_SCOPE_URI` is set: `default_scope = explicit_scope`, `read_scopes = [explicit_scope]`.
+- If `--space` / `ELING_SPACE` or `.eling.json` is detected: uses the resolved project `write_scope` and `read_scopes`.
+- Otherwise: defaults to wildcard `space:<space>/proj:*` (and merges `space:personal/proj:*` when `<space> != personal`), allowing one MCP server process to query across all projects in your active space.
+
+### All 8 MCP Tools (`src/mcp/tools.rs`)
+
+#### 1. `memory_search`
+
+Runs 3-path hybrid recall with Read-Merge and renders chronological context blocks (including `[STANDING RULES & ACTIVE PREFERENCES]`).
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `query` | `string` | **Yes** | Search query text |
+| `scope_uri` | `string` | No | Explicit Scope URI filter |
+| `space` | `string` | No | Space name filter (e.g. `personal`, `acme`) |
+| `read_scopes` | `string[]` | No | List of Scope URIs or space names to Read-Merge |
+| `author_id` | `string` | No | Filter by provenance author (also accepts `author`) |
+| `as_of` | `string` | No | ISO-8601 point-in-time timestamp |
+| `limit` | `integer` | No | Maximum results (`1..50`, default `10`) |
+| `recent_turns` | `integer` | No | Recent raw turns to include (`0..10`, default `0`) |
+
+#### 2. `memory_timeline`
+
+Inspects chronological verbatim `L0` events.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `scope_uri` | `string` | No | Scope URI filter |
+| `space` | `string` | No | Space name filter |
+| `read_scopes` | `string[]` | No | Scope URIs or space names to merge |
+| `author_id` | `string` | No | Author filter |
+| `since` | `string` | No | ISO-8601 lower bound |
+| `until` | `string` | No | ISO-8601 upper bound |
+| `limit` | `integer` | No | Maximum events (`1..100`, default `20`) |
+
+#### 3. `memory_grep`
+
+Exact substring or `*` glob search on raw `L0` events.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `pattern` | `string` | **Yes** | Literal text or `*` glob pattern |
+| `scope_uri` | `string` | No | Scope URI filter |
+| `space` | `string` | No | Space name filter |
+| `read_scopes` | `string[]` | No | Scope URIs or space names to search |
+| `case_sensitive` | `boolean` | No | Match exact case (default `false`) |
+| `limit` | `integer` | No | Maximum matches (`1..50`, default `20`) |
+
+#### 4. `memory_forget`
+
+Permanently scrubs matching events, derived items (with lineage repair), FTS5 entries, vectors, graph links, and re-syncs `AGENTS.md`.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `query` | `string` | **Yes** | Keyword or phrase to forget |
+| `scope_uri` | `string` | No | Target Scope URI |
+| `space` | `string` | No | Target space name |
+
+#### 5. `memory_ingest`
+
+Appends a verbatim `L0` event (zero-LLM write). Returns the stored `MemoryEvent` JSON.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | **Yes** | Verbatim event text |
+| `scope_uri` | `string` | No | Target Scope URI |
+| `space` | `string` | No | Target space name |
+| `author` / `author_id` | `string` | No | Author identifier (defaults to resolved author) |
+| `role` | `string` | No | `user`, `assistant`, `tool`, `tool_error`, `system` |
+| `session_id` | `string` | No | Session/conversation ID (default `mcp-session`) |
+| `occurred_at` | `string` | No | ISO-8601 timestamp |
+| `verified` | `boolean` | No | Marks event `user_confirmed` when `true` (default `false`) |
+
+#### 6. `memory_remember`
+
+Stores an active `user_confirmed` rule, preference, or semantic fact with Deterministic CRT conflict handling and atomic `AGENTS.md` sync.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `content` | `string` | **Yes** | Concise standalone statement |
+| `item_type` | `string` | No | `standing_rule` (default), `preference`, or `semantic_fact` |
+| `scope_uri` | `string` | No | Target Scope URI |
+| `space` | `string` | No | Target space name |
+| `author_id` | `string` | No | Provenance author ID |
+| `session_id` | `string` | No | Session/conversation ID (default `mcp-session`) |
+
+#### 7. `memory_sleep`
+
+Triggers lease-guarded one-shot sleep consolidation and returns `SleepReport` JSON.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `scope_uri` | `string` | No | Default Scope URI |
+| `space` | `string` | No | Target space name |
+| `batch_limit` | `integer` | No | Unconsolidated events to process (`1..500`, default `100`) |
+| `reembed` | `boolean` | No | Clear and rebuild all vectors (default `false`) |
+| `semantic_dedup` | `boolean` | No | Opt-in semantic item deduplication |
+| `llm_fold` | `boolean` | No | Opt-in LLM summarization for folded episodic clusters |
+
+#### 8. `memory_review`
+
+Manual curation interface mirroring `eling review`.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `action` | `string` | No | `list` (default), `inspect`, `approve`, `edit`, `reject`, `resolve` |
+| `item_id` | `string` | For `inspect`/`approve`/`edit`/`reject` | Target Memory Item ID |
+| `winner_id` | `string` | For `resolve` | Winning Memory Item ID |
+| `loser_ids` | `string[]` | No | Additional losing item IDs to supersede during `resolve` |
+| `content` | `string` | No | Updated or merged content (`approve`, `edit`, `resolve`) |
+| `item_type` | `string` | No | Filter (`list`) or new type (`approve`, `edit`): `standing_rule`, `preference`, `semantic_fact`, `procedural_skill`, `episodic_note` |
+| `status` | `string` | No | List mode (`review`, `unverified`, `contested`, `active`, `all`) |
+| `verified` | `boolean` | No | Set `user_confirmed` (`true`) or `unverified` (`false`) on `edit` |
+| `purge` | `boolean` | No | Hard-scrub item instead of soft-delete on `reject` (default `false`) |
+| `scope_uri` / `space` / `read_scopes` / `author_id` | `string` / `string[]` | No | Scope and author filters for `list` |
+| `limit` | `integer` | No | Max items for `list` (`1..100`, default `25`) |
