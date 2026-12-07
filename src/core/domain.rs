@@ -70,6 +70,20 @@ impl ScopeUri {
         self.0.split('/').find_map(|seg| seg.strip_prefix("proj:"))
     }
 
+    pub fn is_shared_space(&self) -> bool {
+        let Some(first) = self.0.split('/').next() else {
+            return false;
+        };
+        let Some((key, val)) = first.split_once(':') else {
+            return false;
+        };
+        match key {
+            "space" => !val.eq_ignore_ascii_case("personal"),
+            "org" | "team" => true,
+            _ => false,
+        }
+    }
+
     pub fn rewrite_legacy_personal(&self) -> Self {
         if let Some(rest) = self.0.strip_prefix("user:me/") {
             Self(format!("space:personal/{rest}"))

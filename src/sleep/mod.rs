@@ -4,6 +4,7 @@ pub mod heuristic;
 #[cfg(test)]
 mod tests;
 
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -15,7 +16,11 @@ use crate::core::domain::{
 };
 use crate::core::error::Result;
 use crate::core::fast_path::sync_standing_rules_file;
-use crate::core::similarity::find_supersede_candidate;
+use crate::core::governance::{
+    detect_poisoning_pattern, requires_shared_verification, resolve_crt_conflict, trust_domain_key,
+    CrtDecision, IncomingClaim,
+};
+use crate::core::similarity::find_supersede_candidate_item;
 use crate::http::embedder::{format_embedding_gemma_titled_document, Embedder};
 use crate::http::llm::LlmConsolidationClient;
 use crate::store::{ChunkVectorEntry, MemoryStore};
@@ -64,6 +69,12 @@ pub struct SleepReport {
     pub events_processed: usize,
     pub items_created: usize,
     pub items_superseded: usize,
+    #[serde(default)]
+    pub items_contested: usize,
+    #[serde(default)]
+    pub overwrites_blocked: usize,
+    #[serde(default)]
+    pub poisoned_items_quarantined: usize,
     pub descendants_repaired: usize,
     pub failures_distilled: usize,
     pub failed_events_pruned: usize,
@@ -159,8 +170,11 @@ impl<'a> SleepConsolidator<'a> {
                     .map(|e| e.scope_uri.clone())
                     .unwrap_or_else(|| self.config.default_scope.clone());
 
+                let author_id = primary_event
+                    .map(|e| e.author_id.clone())
+                    .unwrap_or_else(|| "me".to_string());
                 let verification = resolve_verification(&candidate.source_event_ids, &event_map);
-                let item_type = if candidate.item_type == ItemType::ProceduralSkill
+                let item_type = if requires_shared_verification(&scope_uri, candidate.item_type)
                     && !verification.is_verified()
                 {
                     ItemType::EpisodicNote
@@ -168,39 +182,78 @@ impl<'a> SleepConsolidator<'a> {
                     candidate.item_type
                 };
 
+                if detect_poisoning_pattern(&candidate.content).is_some() {
+                    let domain = trust_domain_key(&scope_uri, item_type);
+                    let _ = self.store.record_trust_outcome(&author_id, &domain, false);
+                    report.poisoned_items_quarantined += 1;
+                    continue;
+                }
+
                 if is_exact_active_duplicate(self.store, &scope_uri, item_type, &candidate.content)?
                 {
                     continue;
                 }
 
-                let supersedes_id = match candidate.supersedes_hint {
+                let valid_from = candidate
+                    .valid_from
+                    .or_else(|| primary_event.map(|e| e.occurred_at.clone()))
+                    .unwrap_or_else(now_iso8601);
+
+                let existing_overlap = match candidate.supersedes_hint {
                     Some(ref hint) => {
-                        find_supersede_candidate(self.store, &scope_uri, item_type, hint, 80)?
+                        find_supersede_candidate_item(self.store, &scope_uri, item_type, hint, 80)?
                     }
                     None => None,
                 };
 
-                let old_sources: Vec<String> = match supersedes_id {
-                    Some(ref old_id) => self
-                        .store
-                        .get_item(old_id)?
-                        .map(|i| i.source_event_ids)
-                        .unwrap_or_default(),
-                    None => Vec::new(),
+                let domain = trust_domain_key(&scope_uri, item_type);
+                let incoming_trust = self.store.get_effective_trust(&author_id, &domain)?;
+                let crt_decision = match existing_overlap {
+                    Some(ref existing_item) => {
+                        let existing_trust = self
+                            .store
+                            .get_effective_trust(&existing_item.author_id, &domain)?;
+                        resolve_crt_conflict(
+                            existing_item,
+                            &IncomingClaim {
+                                author_id: &author_id,
+                                valid_from: &valid_from,
+                                verification_status: verification,
+                            },
+                            existing_trust,
+                            incoming_trust,
+                            Utc::now(),
+                        )
+                    }
+                    None => CrtDecision::InsertFresh,
                 };
 
-                let author_id = primary_event
-                    .map(|e| e.author_id.clone())
-                    .unwrap_or_else(|| "me".to_string());
+                let (supersedes_id, contested_with_id) = match crt_decision {
+                    CrtDecision::KeepExisting { .. } => {
+                        report.overwrites_blocked += 1;
+                        continue;
+                    }
+                    CrtDecision::SupersedeExisting { existing_id, .. } => (Some(existing_id), None),
+                    CrtDecision::MarkContested { existing_id, .. } => (None, Some(existing_id)),
+                    CrtDecision::InsertFresh => (None, None),
+                };
+
+                let old_sources: Vec<String> = if supersedes_id.is_some() {
+                    existing_overlap
+                        .as_ref()
+                        .map(|i| i.source_event_ids.clone())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+
                 let inserted = self.store.insert_item(NewMemoryItem {
                     item_type,
                     scope_uri: scope_uri.clone(),
                     author_id,
                     content: candidate.content,
                     source_event_ids: candidate.source_event_ids,
-                    valid_from: candidate
-                        .valid_from
-                        .or_else(|| primary_event.map(|e| e.occurred_at.clone())),
+                    valid_from: Some(valid_from),
                     valid_to: None,
                     supersedes_id: supersedes_id.clone(),
                     confidence: candidate.confidence.clamp(0.0, 1.0),
@@ -208,7 +261,11 @@ impl<'a> SleepConsolidator<'a> {
                 })?;
                 report.items_created += 1;
 
-                if supersedes_id.is_some() {
+                if let Some(ref existing_id) = contested_with_id {
+                    self.store
+                        .mark_contested(&inserted.id, existing_id, &scope_uri)?;
+                    report.items_contested += 1;
+                } else if supersedes_id.is_some() {
                     report.items_superseded += 1;
                     for old_event_id in old_sources {
                         report.descendants_repaired +=
@@ -256,6 +313,7 @@ impl<'a> SleepConsolidator<'a> {
             self.config.decay_factor,
             self.config.archive_confidence_threshold,
         )?;
+        report.poisoned_items_quarantined += self.store.quarantine_poisoned_items(200)?;
 
         if self.config.reembed && self.embedder.model_name() != "none" {
             report.vectors_cleared = self.store.clear_all_vectors()?;

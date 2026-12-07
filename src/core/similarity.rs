@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::core::domain::{ItemType, ScopeUri};
+use crate::core::domain::{ItemType, MemoryItem, ScopeUri};
 use crate::core::error::Result;
 use crate::store::MemoryStore;
 
@@ -19,21 +19,34 @@ pub fn find_supersede_candidate(
     new_content: &str,
     scan_limit: usize,
 ) -> Result<Option<String>> {
+    Ok(
+        find_supersede_candidate_item(store, scope_uri, item_type, new_content, scan_limit)?
+            .map(|item| item.id),
+    )
+}
+
+pub fn find_supersede_candidate_item(
+    store: &MemoryStore,
+    scope_uri: &ScopeUri,
+    item_type: ItemType,
+    new_content: &str,
+    scan_limit: usize,
+) -> Result<Option<MemoryItem>> {
     let existing = store.list_active_items_by_type(scope_uri, item_type, scan_limit)?;
     let new_tokens = meaningful_tokens(new_content);
     if new_tokens.len() < 2 {
         return Ok(None);
     }
 
-    let mut best: Option<(String, f64)> = None;
+    let mut best: Option<(MemoryItem, f64)> = None;
     for item in existing {
         let old_tokens = meaningful_tokens(&item.content);
         let score = jaccard_similarity(&new_tokens, &old_tokens);
         if score >= SUPERSEDE_JACCARD_THRESHOLD && best.as_ref().is_none_or(|(_, s)| score > *s) {
-            best = Some((item.id, score));
+            best = Some((item, score));
         }
     }
-    Ok(best.map(|(id, _)| id))
+    Ok(best.map(|(item, _)| item))
 }
 
 pub fn meaningful_tokens(text: &str) -> HashSet<String> {

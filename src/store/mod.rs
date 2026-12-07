@@ -5,6 +5,7 @@ mod migrate;
 mod schema;
 mod search;
 mod state;
+mod trust;
 
 #[cfg(test)]
 mod tests;

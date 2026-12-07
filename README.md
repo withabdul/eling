@@ -135,6 +135,10 @@ eling space init acme --author abdul
 eling space show
 eling space list
 
+# Inspect per-author domain trust scores and unresolved CONTESTED claims
+eling trust
+eling conflicts
+
 # Import an older per-plugin SQLite DB into the centralized ~/.eling/memory.db
 eling migrate-db path/to/legacy/memory.db --rewrite-legacy-scope
 
@@ -197,7 +201,8 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 ### Core Invariants
 
 - **Centralized Store & Space Isolation:** All harnesses share `~/.eling/memory.db` by default (configurable via `~/.eling/config.json` or `ELING_DB_PATH`). Every query pre-filters `scope_uri` (`space:personal/proj:<slug>`, `space:<team>/proj:<slug>`, wildcard `space:<space>/proj:*`; legacy `user:me/proj:<slug>` still supported) **before** ranking, using **Write-Single / Read-Merge**.
-- **Verifier-Gated Skills:** `ItemType::ProceduralSkill` requires `VerificationStatus::ToolVerified` or `VerificationStatus::UserConfirmed`. Unverified events are downgraded to `EpisodicNote`.
+- **Verifier-Gated Shared Writes & Anti-Poisoning:** `ItemType::ProceduralSkill` anywhere and `SemanticFact` / `StandingRule` in shared spaces require `ToolVerified` or `UserConfirmed` at runtime; prompt-injection poisoning payloads are rejected on write and quarantined during sleep with a trust penalty.
+- **Deterministic CRT & Disagreement Surfacing:** Overlapping claims across authors are resolved via recency decay + evidence strength + per-author domain trust (30-day half-life). Ambiguous ties (`|Δscore| < 0.12`) are marked `CONTESTED` and surfaced with full provenance instead of last-write-wins overwrites.
 - **Lineage & Unlearning:** Curated items store `source_event_ids`. Superseding or forgetting a source event repairs or removes dependent items so stale or deleted facts cannot resurface.
 - **Delta Injection:** `PreInvocation` tracks injected record IDs per `conversationId` (`conversation_injections`) and skips mid-turn re-injection (`invocationNum > 1`).
 - **Fail-Open Hooks:** Embedding calls respect a strict timeout budget (`ELING_EMBED_TIMEOUT_MS`) and fall back gracefully to FTS5 + entity graph + literal grep if the embedding endpoint is unreachable.

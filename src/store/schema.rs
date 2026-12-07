@@ -132,6 +132,16 @@ CREATE TABLE IF NOT EXISTS sleep_leases (
     acquired_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS author_trust (
+    author_id TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    trust_score REAL NOT NULL DEFAULT 0.5,
+    verified_count INTEGER NOT NULL DEFAULT 0,
+    failure_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (author_id, domain)
+);
 "#;
 
 pub(crate) fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {

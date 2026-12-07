@@ -220,12 +220,25 @@ pub fn handle_pre_invocation(
         user_input,
         ctx.rules_md_path.as_deref(),
     )? {
-        FastPathOutcome::Remembered { item, .. } => {
-            messages.push(format!(
-                "[ELING FAST-PATH] Stored active {}: {}",
-                item.item_type.as_str(),
-                item.content
-            ));
+        FastPathOutcome::Remembered {
+            item,
+            contested_with_id,
+            ..
+        } => {
+            if let Some(conflict_id) = contested_with_id {
+                messages.push(format!(
+                    "[ELING FAST-PATH] Stored CONTESTED {} (conflicts with {}): {}",
+                    item.item_type.as_str(),
+                    conflict_id,
+                    item.content
+                ));
+            } else {
+                messages.push(format!(
+                    "[ELING FAST-PATH] Stored active {}: {}",
+                    item.item_type.as_str(),
+                    item.content
+                ));
+            }
         }
         FastPathOutcome::Forgotten { target, report } => {
             messages.push(format!(

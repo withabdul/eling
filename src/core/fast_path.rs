@@ -1,3 +1,4 @@
+use chrono::Utc;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -6,7 +7,8 @@ use crate::core::domain::{
     VerificationStatus,
 };
 use crate::core::error::Result;
-use crate::core::similarity::find_supersede_candidate;
+use crate::core::governance::{resolve_crt_conflict, trust_domain_key, CrtDecision, IncomingClaim};
+use crate::core::similarity::find_supersede_candidate_item;
 use crate::retrieval::render::render_standing_rules_markdown;
 use crate::store::MemoryStore;
 
@@ -28,11 +30,20 @@ pub enum FastPathOutcome {
     Remembered {
         item: Box<MemoryItem>,
         superseded_id: Option<String>,
+        contested_with_id: Option<String>,
     },
     Forgotten {
         target: String,
         report: ForgetReport,
     },
+}
+
+#[derive(Debug, Clone)]
+pub struct RememberOutcome {
+    pub item: MemoryItem,
+    pub superseded_id: Option<String>,
+    pub contested_with_id: Option<String>,
+    pub kept_existing: bool,
 }
 
 const FORGET_PREFIXES: &[&str] = &[
@@ -157,7 +168,7 @@ pub fn store_remembered_item(
     store: &MemoryStore,
     req: RememberRequest<'_>,
     rules_md_path: Option<&Path>,
-) -> Result<(MemoryItem, Option<String>)> {
+) -> Result<RememberOutcome> {
     let author_id = if req.author_id.trim().is_empty() {
         "me"
     } else {
@@ -175,26 +186,114 @@ pub fn store_remembered_item(
     })?;
     store.mark_events_consolidated(std::slice::from_ref(&event.id), &now_iso8601())?;
 
-    let superseded_id =
-        find_supersede_candidate(store, req.scope_uri, req.item_type, &req.item_content, 50)?;
-    let item = store.insert_item(NewMemoryItem {
-        item_type: req.item_type,
-        scope_uri: req.scope_uri.clone(),
-        author_id: author_id.to_string(),
-        content: req.item_content,
-        source_event_ids: vec![event.id],
-        valid_from: Some(event.occurred_at),
-        valid_to: None,
-        supersedes_id: superseded_id.clone(),
-        confidence: 1.0,
-        verification_status: VerificationStatus::UserConfirmed,
-    })?;
+    let existing =
+        find_supersede_candidate_item(store, req.scope_uri, req.item_type, &req.item_content, 50)?;
+    let domain = trust_domain_key(req.scope_uri, req.item_type);
+    let incoming_trust = store.get_effective_trust(author_id, &domain)?;
+    let decision = match existing {
+        Some(ref existing_item) => {
+            let existing_trust = store.get_effective_trust(&existing_item.author_id, &domain)?;
+            resolve_crt_conflict(
+                existing_item,
+                &IncomingClaim {
+                    author_id,
+                    valid_from: &event.occurred_at,
+                    verification_status: VerificationStatus::UserConfirmed,
+                },
+                existing_trust,
+                incoming_trust,
+                Utc::now(),
+            )
+        }
+        None => CrtDecision::InsertFresh,
+    };
+
+    let outcome = match decision {
+        CrtDecision::KeepExisting { .. } => {
+            let existing_item = existing.expect("existing item present when kept");
+            RememberOutcome {
+                item: existing_item,
+                superseded_id: None,
+                contested_with_id: None,
+                kept_existing: true,
+            }
+        }
+        CrtDecision::MarkContested { existing_id, .. } => {
+            let item = store.insert_item(NewMemoryItem {
+                item_type: req.item_type,
+                scope_uri: req.scope_uri.clone(),
+                author_id: author_id.to_string(),
+                content: req.item_content,
+                source_event_ids: vec![event.id],
+                valid_from: Some(event.occurred_at),
+                valid_to: None,
+                supersedes_id: None,
+                confidence: 1.0,
+                verification_status: VerificationStatus::UserConfirmed,
+            })?;
+            store.mark_contested(&item.id, &existing_id, req.scope_uri)?;
+            let refreshed = store.get_item(&item.id)?.unwrap_or(item);
+            RememberOutcome {
+                item: refreshed,
+                superseded_id: None,
+                contested_with_id: Some(existing_id),
+                kept_existing: false,
+            }
+        }
+        CrtDecision::SupersedeExisting { existing_id, .. } => {
+            let old_sources = existing
+                .as_ref()
+                .map(|i| i.source_event_ids.clone())
+                .unwrap_or_default();
+            let item = store.insert_item(NewMemoryItem {
+                item_type: req.item_type,
+                scope_uri: req.scope_uri.clone(),
+                author_id: author_id.to_string(),
+                content: req.item_content,
+                source_event_ids: vec![event.id],
+                valid_from: Some(event.occurred_at),
+                valid_to: None,
+                supersedes_id: Some(existing_id.clone()),
+                confidence: 1.0,
+                verification_status: VerificationStatus::UserConfirmed,
+            })?;
+            for old_event_id in old_sources {
+                let _ = store.repair_stale_descendants(&old_event_id)?;
+            }
+            RememberOutcome {
+                item,
+                superseded_id: Some(existing_id),
+                contested_with_id: None,
+                kept_existing: false,
+            }
+        }
+        CrtDecision::InsertFresh => {
+            let item = store.insert_item(NewMemoryItem {
+                item_type: req.item_type,
+                scope_uri: req.scope_uri.clone(),
+                author_id: author_id.to_string(),
+                content: req.item_content,
+                source_event_ids: vec![event.id],
+                valid_from: Some(event.occurred_at),
+                valid_to: None,
+                supersedes_id: None,
+                confidence: 1.0,
+                verification_status: VerificationStatus::UserConfirmed,
+            })?;
+            RememberOutcome {
+                item,
+                superseded_id: None,
+                contested_with_id: None,
+                kept_existing: false,
+            }
+        }
+    };
 
     if let Some(path) = rules_md_path {
         sync_standing_rules_file(store, None, path)?;
     }
 
-    Ok((item, superseded_id))
+    Ok(outcome)
 }
 
 pub fn execute_fast_path(
@@ -232,7 +331,7 @@ pub fn execute_fast_path_for_author(
             Ok(FastPathOutcome::Forgotten { target, report })
         }
         FastPathDirective::Remember { content, item_type } => {
-            let (item, superseded_id) = store_remembered_item(
+            let outcome = store_remembered_item(
                 store,
                 RememberRequest {
                     scope_uri,
@@ -246,8 +345,9 @@ pub fn execute_fast_path_for_author(
             )?;
 
             Ok(FastPathOutcome::Remembered {
-                item: Box::new(item),
-                superseded_id,
+                item: Box::new(outcome.item),
+                superseded_id: outcome.superseded_id,
+                contested_with_id: outcome.contested_with_id,
             })
         }
     }

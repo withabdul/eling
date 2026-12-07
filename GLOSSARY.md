@@ -9,7 +9,10 @@
 - **Write-Single / Read-Merge**: Access pattern where every write targets one active scope while recall can pre-filter and merge multiple read scopes (for example, team space + personal space).
 - **Verification Status**: Provenance strength of an Event (`unverified`, `tool_verified`, `user_confirmed`). Procedural skills may only be promoted from externally verified events.
 - **Supersedes Chain**: An explicit directed link from a newer Memory Item to an older one it replaces, marking the older item `superseded` while preserving audit history.
-- **Contested Item**: A Memory Item whose conflict with another active claim cannot be deterministically resolved; both claims remain surfaced with provenance rather than silently overwritten.
+- **Contested Item**: A Memory Item whose conflict with another active claim cannot be deterministically resolved by CRT (`|Δscore| < τ`); both claims remain surfaced with author and space provenance rather than silently overwritten.
+- **Deterministic CRT (Conflict Resolution)**: Score-based conflict resolver combining recency decay (30-day half-life), verification evidence strength (`user_confirmed > tool_verified > unverified`), and per-author per-domain trust to decide whether an incoming claim supersedes, keeps existing, or marks both `contested`.
+- **Per-Author Domain Trust**: Scoped trust score (`author_trust`) that increases only from externally verified outcomes, decays toward baseline (`0.50`) with a 30-day half-life, never crosses domains, and drops when anti-poisoning quarantine triggers.
+- **Verifier-Gated Shared Write**: Runtime enforcement requiring `tool_verified` or `user_confirmed` status before promoting `procedural_skill` anywhere or promoting `semantic_fact`/`standing_rule` into a shared team space.
 - **Lineage**: The list of `source_event_ids` backing a Memory Item. When a source Event is forgotten or invalidated, dependent items are automatically repaired or invalidated.
 - **Fast-Path Directive**: An explicit user command to remember/enforce a rule or forget/delete information, applied immediately without waiting for sleep consolidation.
 - **Delta Injection**: Per-conversation tracking of previously injected memory IDs so lifecycle hooks only inject newly relevant memories and avoid prompt trajectory bloat.

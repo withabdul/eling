@@ -121,6 +121,16 @@ enum Commands {
         #[command(subcommand)]
         action: SpaceCommands,
     },
+    Trust {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    Conflicts {
+        #[arg(long)]
+        no_merge: bool,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
     Hook {
         #[arg(long, value_enum, default_value_t = HookHarnessArg::Antigravity)]
         harness: HookHarnessArg,
@@ -398,6 +408,19 @@ fn run() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             }
         },
+        Commands::Trust { limit } => {
+            let records = store.list_author_trust(limit)?;
+            println!("{}", serde_json::to_string_pretty(&records)?);
+        }
+        Commands::Conflicts { no_merge, limit } => {
+            let scopes = if no_merge {
+                vec![resolved.write_scope]
+            } else {
+                resolved.read_scopes
+            };
+            let items = store.list_contested_items_multi(&scopes, limit)?;
+            println!("{}", serde_json::to_string_pretty(&items)?);
+        }
         Commands::Hook { harness, event } => {
             let mut stdin_buf = String::new();
             io::stdin().read_to_string(&mut stdin_buf)?;

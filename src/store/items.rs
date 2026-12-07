@@ -6,6 +6,9 @@ use crate::core::domain::{
     NewMemoryItem, RelationKind, ScopeUri,
 };
 use crate::core::error::{ElingError, Result};
+use crate::core::governance::{
+    detect_poisoning_pattern, requires_shared_verification, trust_domain_key,
+};
 use crate::store::{
     build_scopes_clause, parse_scope_column, row_to_item, scope_params, MemoryStore,
     ITEM_SELECT_COLS,
@@ -20,12 +23,20 @@ impl MemoryStore {
             ));
         }
 
-        if input.item_type == ItemType::ProceduralSkill && !input.verification_status.is_verified()
+        if let Some(pattern) = detect_poisoning_pattern(content_trimmed) {
+            return Err(ElingError::InvalidInput(format!(
+                "memory item rejected by anti-poisoning guard (matched '{pattern}')"
+            )));
+        }
+
+        if requires_shared_verification(&input.scope_uri, input.item_type)
+            && !input.verification_status.is_verified()
         {
-            return Err(ElingError::InvalidInput(
-                "procedural_skill requires tool_verified or user_confirmed verification"
-                    .to_string(),
-            ));
+            return Err(ElingError::InvalidInput(format!(
+                "{} in {} requires tool_verified or user_confirmed verification",
+                input.item_type.as_str(),
+                input.scope_uri.as_str()
+            )));
         }
 
         let id = format!("itm_{}", Uuid::new_v4().simple());
@@ -95,6 +106,11 @@ impl MemoryStore {
             ],
         )?;
         tx.commit()?;
+
+        if input.verification_status.is_verified() {
+            let domain = trust_domain_key(&input.scope_uri, input.item_type);
+            let _ = self.record_trust_outcome(&author_id, &domain, true);
+        }
 
         Ok(MemoryItem {
             id,

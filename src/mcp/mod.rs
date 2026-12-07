@@ -508,7 +508,7 @@ impl<'a> McpServer<'a> {
             .filter(|s| !s.is_empty())
             .unwrap_or("mcp-session");
 
-        let (item, superseded_id) = store_remembered_item(
+        let outcome = store_remembered_item(
             self.store,
             RememberRequest {
                 scope_uri: &scope,
@@ -522,19 +522,36 @@ impl<'a> McpServer<'a> {
         )
         .map_err(|e| e.to_string())?;
 
-        match superseded_id {
+        if outcome.kept_existing {
+            return Ok(format!(
+                "Kept higher-ranked existing {} [id={}]: {}",
+                outcome.item.item_type.as_str(),
+                outcome.item.id,
+                outcome.item.content
+            ));
+        }
+        if let Some(conflict_id) = outcome.contested_with_id {
+            return Ok(format!(
+                "Stored CONTESTED {} [id={}, conflicts_with={}]: {}",
+                outcome.item.item_type.as_str(),
+                outcome.item.id,
+                conflict_id,
+                outcome.item.content
+            ));
+        }
+        match outcome.superseded_id {
             Some(old_id) => Ok(format!(
                 "Stored {} [id={}, supersedes={}]: {}",
-                item.item_type.as_str(),
-                item.id,
+                outcome.item.item_type.as_str(),
+                outcome.item.id,
                 old_id,
-                item.content
+                outcome.item.content
             )),
             None => Ok(format!(
                 "Stored {} [id={}]: {}",
-                item.item_type.as_str(),
-                item.id,
-                item.content
+                outcome.item.item_type.as_str(),
+                outcome.item.id,
+                outcome.item.content
             )),
         }
     }
