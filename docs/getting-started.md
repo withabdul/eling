@@ -191,6 +191,67 @@ When Eling lifecycle hooks (`PreInvocation`) are enabled in your coding agent, y
 
 **Question Guard:** Messages ending with `?` or starting with question phrases (`Remember when ...`, `Remember what ...`, `Remember where ...`, `Remember who ...`, `Remember how ...`, `Ingat gak ...`, `Ingat nggak ...`, `Ingat tidak ...`, `Ingat kapan ...`) are ignored by the fast-path so normal questions never turn into standing rules.
 
+### Exact Trigger Source ([`src/core/fast_path.rs#L49-L156`](../src/core/fast_path.rs#L49-L156))
+
+All triggers are matched case-insensitively at the start of the trimmed message in `detect_directive` (`src/core/fast_path.rs`, lines `49–156`):
+
+```rust
+const FORGET_PREFIXES: &[&str] = &[
+    "forget about ",
+    "forget that ",
+    "forget ",
+    "delete memory about ",
+    "delete memory ",
+    "remove memory about ",
+    "remove memory ",
+    "erase memory ",
+    "lupakan tentang ",
+    "lupakan bahwa ",
+    "lupakan ",
+    "hapus memori tentang ",
+    "hapus memori ",
+    "hapus ingatan ",
+];
+
+const RULE_PREFIXES: &[(&str, ItemType)] = &[
+    ("remember:", ItemType::StandingRule),
+    ("remember that ", ItemType::StandingRule),
+    ("remember to ", ItemType::StandingRule),
+    ("always ", ItemType::StandingRule),
+    ("never ", ItemType::StandingRule),
+    ("from now on,", ItemType::StandingRule),
+    ("from now on ", ItemType::StandingRule),
+    ("i prefer ", ItemType::Preference),
+    ("my preference is ", ItemType::Preference),
+    ("ingat:", ItemType::StandingRule),
+    ("ingat bahwa ", ItemType::StandingRule),
+    ("ingat ya,", ItemType::StandingRule),
+    ("ingat ya ", ItemType::StandingRule),
+    ("selalu ", ItemType::StandingRule),
+    ("jangan pernah ", ItemType::StandingRule),
+    ("mulai sekarang,", ItemType::StandingRule),
+    ("mulai sekarang ", ItemType::StandingRule),
+    ("saya lebih suka ", ItemType::Preference),
+    ("aku lebih suka ", ItemType::Preference),
+];
+
+const QUESTION_EXCLUDES: &[&str] = &[
+    "remember when ",
+    "remember what ",
+    "remember where ",
+    "remember who ",
+    "remember how ",
+    "ingat gak ",
+    "ingat nggak ",
+    "ingat tidak ",
+    "ingat kapan ",
+];
+```
+
+**Extraction rules (`src/core/fast_path.rs:100-156`):**
+- `always `, `never `, `selalu `, `jangan pernah `, `i prefer `, `saya lebih suka `, and `aku lebih suka ` keep the **full message** as stored content (`keep_full = true`); all other rule/preference prefixes strip the trigger prefix first.
+- Extracted rule/preference text must be at least **4 characters** long; `FORGET_PREFIXES` strip surrounding `"` / `'` quotes and require a non-empty target.
+
 ---
 
 ## 6. Initializing a Team Space
