@@ -278,7 +278,7 @@ fn sleep_phase2_crt_surfaces_disagreement_downgrades_unverified_and_quarantines_
     assert_eq!(report.items_contested, 1);
     assert_eq!(report.poisoned_items_quarantined, 1);
 
-    let contested = store.list_contested_items_multi(&[shared.clone()], 10)?;
+    let contested = store.list_contested_items_multi(std::slice::from_ref(&shared), 10)?;
     assert_eq!(contested.len(), 2);
 
     let retriever = HybridRetriever::new(&store, &NoopEmbedder);
