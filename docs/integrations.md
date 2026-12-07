@@ -8,13 +8,13 @@ Eling works across multiple AI coding agents from a single centralized binary (`
 
 | Harness | Automatic Lifecycle Hooks | CLI + `eling` Skill | Static `AGENTS.md` | Legacy MCP *(Deprecated)* | Adapter / Files |
 |---|---|---|---|---|---|
-| **Antigravity** | `SessionStart`, `PreInvocation`, `Stop`, `PostToolUse` | Bundled (`plugin/skills/eling/SKILL.md`) | Yes (`$PLUGIN_ROOT/rules/AGENTS.md`) | Not bundled (`eling mcp` manual fallback) | `plugin/` (default `--harness antigravity`) |
-| **Codex CLI** | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` | Yes (`skills/eling/SKILL.md`) | Yes (`~/.eling/AGENTS.md`) | Optional (`integrations/codex/config.mcp.toml`) | `integrations/codex/hooks.json` |
-| **Cursor** | `beforeSubmitPrompt`, `afterShellExecution`, `stop` | Yes (`skills/eling/SKILL.md`) | Optional | Optional (`integrations/cursor/mcp.json`) | `integrations/cursor/hooks.json` |
-| **OpenCode** | `session.created`, `tool.execute.after`, `session.idle` | Yes (`skills/eling/SKILL.md`) | Yes (`~/.eling/AGENTS.md`) | Optional (`integrations/opencode/opencode.json`) | `integrations/opencode/eling-plugin.ts` |
+| **Antigravity** | `SessionStart`, `PreInvocation`, `Stop`, `PostToolUse` | `npx skills@latest add withabdul/eling` | Yes (`$PLUGIN_ROOT/rules/AGENTS.md`) | Not bundled (`eling mcp` manual fallback) | `plugin/` (default `--harness antigravity`) |
+| **Codex CLI** | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` | `npx skills@latest add withabdul/eling` | Yes (`~/.eling/AGENTS.md`) | Optional (`integrations/codex/config.mcp.toml`) | `integrations/codex/hooks.json` |
+| **Cursor** | `beforeSubmitPrompt`, `afterShellExecution`, `stop` | `npx skills@latest add withabdul/eling` | Optional | Optional (`integrations/cursor/mcp.json`) | `integrations/cursor/hooks.json` |
+| **OpenCode** | `session.created`, `tool.execute.after`, `session.idle` | `npx skills@latest add withabdul/eling` | Yes (`~/.eling/AGENTS.md`) | Optional (`integrations/opencode/opencode.json`) | `integrations/opencode/eling-plugin.ts` |
 | **Generic MCP Client** | On-demand via legacy MCP tools | N/A | Optional (`ELING_RULES_PATH`) | Deprecated (`integrations/mcp/generic.json`) | `integrations/mcp/generic.json` |
 
-> **CLI-first recommendation:** For coding agents with shell access, use lifecycle hooks plus the `eling` skill (`plugin/skills/eling/SKILL.md`, also packaged in `eling-cli` under `skills/eling/SKILL.md`). The stdio MCP server (`eling mcp`) and MCP templates under `integrations/` are **deprecated** and kept only for non-shell or legacy clients.
+> **CLI-first recommendation:** For coding agents with shell access, use lifecycle hooks plus the `eling` skill installed via `npx skills@latest add withabdul/eling` (source in [`skills/eling/SKILL.md`](../skills/eling/SKILL.md)). The stdio MCP server (`eling mcp`) and MCP templates under `integrations/` are **deprecated** and kept only for non-shell or legacy clients.
 
 ---
 
@@ -27,22 +27,19 @@ Eling works across multiple AI coding agents from a single centralized binary (`
 ~/.gemini/config/plugins/eling/
 ├── plugin.json
 ├── hooks.json
-├── rules/
-│   └── AGENTS.md
-└── skills/
-    └── eling/
-        └── SKILL.md
+└── rules/
+    └── AGENTS.md
 ```
 
 - `hooks.json` invokes `eling hook session-start`, `eling hook pre-invocation`, `eling hook stop`, and `eling hook post-tool-use` (with a 5-second timeout and `run_command` matcher).
-- `skills/eling/SKILL.md` teaches the agent how to use the `eling` CLI (`remember`, `ingest`, `recall`, `grep`, `timeline`, `forget`, `review`, `sleep`, `space`, `conflicts`, `trust`) on demand without loading MCP schemas.
+- Install the `eling` CLI skill separately with `npx skills@latest add withabdul/eling` so it stays managed across all your coding agents without duplicating files inside the plugin.
 - When `PLUGIN_ROOT` is set by Antigravity, Eling writes standing rules automatically to `$PLUGIN_ROOT/rules/AGENTS.md`.
 
 ---
 
 ## 3. Codex CLI
 
-Copy [`integrations/codex/hooks.json`](../integrations/codex/hooks.json) and the bundled `skills/eling/SKILL.md` into your Codex configuration. (Legacy MCP config in [`integrations/codex/config.mcp.toml`](../integrations/codex/config.mcp.toml) is deprecated and optional.)
+Copy [`integrations/codex/hooks.json`](../integrations/codex/hooks.json) into your Codex configuration and install the skill with `npx skills@latest add withabdul/eling`. (Legacy MCP config in [`integrations/codex/config.mcp.toml`](../integrations/codex/config.mcp.toml) is deprecated and optional.)
 
 **`hooks.json`:**
 
@@ -93,7 +90,7 @@ On `UserPromptSubmit`, `--harness codex` emits Codex's native injection envelope
 
 ## 4. Cursor
 
-Copy [`integrations/cursor/hooks.json`](../integrations/cursor/hooks.json) and `skills/eling/SKILL.md` into your Cursor configuration directory. (Legacy MCP config in [`integrations/cursor/mcp.json`](../integrations/cursor/mcp.json) is deprecated and optional.)
+Copy [`integrations/cursor/hooks.json`](../integrations/cursor/hooks.json) into your Cursor configuration directory and install the skill with `npx skills@latest add withabdul/eling`. (Legacy MCP config in [`integrations/cursor/mcp.json`](../integrations/cursor/mcp.json) is deprecated and optional.)
 
 **`hooks.json`:**
 

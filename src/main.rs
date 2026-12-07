@@ -597,7 +597,7 @@ fn run() -> Result<()> {
         }
         Commands::Mcp => {
             eprintln!(
-                "eling warning: `eling mcp` is deprecated and will be removed in a future release; use the `eling` CLI with hooks and the bundled `eling` skill instead."
+                "eling warning: `eling mcp` is deprecated and will be removed in a future release; use the `eling` CLI with hooks and the `eling` skill instead."
             );
             let embedder = EmbedderConfig::from_env(true).build();
             let (default_scope, read_scopes) = if let Some(scope) = explicit_scope {

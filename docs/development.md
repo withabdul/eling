@@ -142,8 +142,9 @@ Runs on every push to `main`/`master` and every pull request:
 ### Cross-Platform Releases ([`.github/workflows/release.yml`](../.github/workflows/release.yml))
 
 Tagging a commit (`git tag v0.5.1 && git push --tags`) builds optimized release binaries for 4 targets (`x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`) and publishes two archives per target:
-1. `eling-<target>.<zip|tar.gz>`: Antigravity plugin folder (`plugin.json`, `hooks.json`, `rules/AGENTS.md`, `skills/eling/SKILL.md`).
-2. `eling-cli-<target>.<zip|tar.gz>`: Centralized `bin/eling`, `integrations/`, `skills/eling/SKILL.md`, `README.md`, and `LICENSE`.
+1. `eling-<target>.<zip|tar.gz>`: Antigravity plugin folder (`plugin.json`, `hooks.json`, `rules/AGENTS.md`).
+2. `eling-cli-<target>.<zip|tar.gz>`: Centralized `bin/eling`, `integrations/`, `README.md`, and `LICENSE`.
+3. Agent skill: installed directly from [`skills/eling/`](../skills/eling/) via `npx skills@latest add withabdul/eling`.
 
 ---
 

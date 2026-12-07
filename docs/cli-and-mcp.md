@@ -1,6 +1,6 @@
 # CLI & MCP Reference
 
-Eling exposes its centralized memory engine primarily through the `eling` CLI (`src/main.rs`, `src/cli_review.rs`), paired with lifecycle hooks (`eling hook`) and the bundled `eling` skill (`plugin/skills/eling/SKILL.md`). A legacy stdio JSON-RPC 2.0 MCP server (`eling mcp`, `src/mcp/`) remains available as a **deprecated** fallback for non-shell clients.
+Eling exposes its centralized memory engine primarily through the `eling` CLI (`src/main.rs`, `src/cli_review.rs`, `src/cli_status.rs`), paired with lifecycle hooks (`eling hook`) and the `eling` skill (`npx skills@latest add withabdul/eling`, source in [`skills/eling/SKILL.md`](../skills/eling/SKILL.md)). A legacy stdio JSON-RPC 2.0 MCP server (`eling mcp`, `src/mcp/`) remains available as a **deprecated** fallback for non-shell clients.
 
 ---
 
@@ -199,7 +199,7 @@ eling hook [--harness antigravity|codex|cursor] <session-start|pre-invocation|st
 
 ### `eling mcp` *(Deprecated)*
 
-> **Deprecated:** `eling mcp` emits a deprecation warning on `stderr` and is no longer bundled in the default Antigravity plugin. Prefer the `eling` CLI together with lifecycle hooks and the bundled `eling` skill (`plugin/skills/eling/SKILL.md`).
+> **Deprecated:** `eling mcp` emits a deprecation warning on `stderr` and is no longer bundled in the default Antigravity plugin. Prefer the `eling` CLI together with lifecycle hooks and the `eling` skill (`npx skills@latest add withabdul/eling`).
 
 Start the legacy stdio JSON-RPC 2.0 MCP server:
 

@@ -108,7 +108,15 @@ flowchart TD
 ~/.gemini/config/plugins/eling/
 ```
 
-The plugin automatically wires lifecycle hooks (`SessionStart`, `PreInvocation`, `Stop`, `PostToolUse`), the `eling` CLI skill (`skills/eling/SKILL.md`), and `rules/AGENTS.md` using the single centralized `eling` binary. (`eling mcp` is deprecated and no longer bundled by default.)
+The plugin automatically wires lifecycle hooks (`SessionStart`, `PreInvocation`, `Stop`, `PostToolUse`) and `rules/AGENTS.md` using the single centralized `eling` binary. (`eling mcp` is deprecated and no longer bundled by default.)
+
+#### Install the `eling` Skill (All Harnesses)
+
+Install the [`eling` skill](skills/eling/SKILL.md) across Antigravity, Codex CLI, Cursor, OpenCode, and other supported agents via [`skills`](https://skills.sh):
+
+```bash
+npx skills@latest add withabdul/eling
+```
 
 #### Multi-Harness Standalone (`Codex CLI`, `Cursor`, `OpenCode`, Any MCP Client)
 
@@ -116,9 +124,9 @@ Download `eling-cli-<target>.zip` (or `.tar.gz`), extract into `~/.eling/` (bina
 
 | Harness | Config Templates | Hook Adapter / Integration |
 |---|---|---|
-| **Codex CLI** | `integrations/codex/hooks.json`, `skills/eling/SKILL.md` | `eling hook --harness codex <event>` + CLI skill + `AGENTS.md` (legacy MCP deprecated) |
-| **Cursor** | `integrations/cursor/hooks.json`, `skills/eling/SKILL.md` | `eling hook --harness cursor <event>` + CLI skill (legacy MCP deprecated) |
-| **OpenCode** | `integrations/opencode/eling-plugin.ts`, `skills/eling/SKILL.md` | Thin Bun lifecycle plugin + CLI skill + `AGENTS.md` (legacy MCP deprecated) |
+| **Codex CLI** | `integrations/codex/hooks.json` | `eling hook --harness codex <event>` + `npx skills@latest add withabdul/eling` + `AGENTS.md` (legacy MCP deprecated) |
+| **Cursor** | `integrations/cursor/hooks.json` | `eling hook --harness cursor <event>` + `npx skills@latest add withabdul/eling` (legacy MCP deprecated) |
+| **OpenCode** | `integrations/opencode/eling-plugin.ts` | Thin Bun lifecycle plugin + `npx skills@latest add withabdul/eling` + `AGENTS.md` (legacy MCP deprecated) |
 | **Any MCP Client *(Deprecated)*** | `integrations/mcp/generic.json` | Legacy stdio MCP fallback (`eling mcp`) for clients without shell access |
 
 ### 2. Use Directly via CLI
@@ -198,7 +206,7 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 
 ### MCP Server Tools (`eling mcp` — Deprecated, JSON-RPC 2.0 over stdio)
 
-> **Deprecated:** Prefer the `eling` CLI + lifecycle hooks + bundled `eling` skill (`plugin/skills/eling/SKILL.md`). `eling mcp` remains available as a legacy fallback for non-shell clients.
+> **Deprecated:** Prefer the `eling` CLI + lifecycle hooks + `eling` skill (`npx skills@latest add withabdul/eling`, source in [`skills/eling/SKILL.md`](skills/eling/SKILL.md)). `eling mcp` remains available as a legacy fallback for non-shell clients.
 
 | Tool | Purpose | Required Args | Optional Args |
 |---|---|---|---|
