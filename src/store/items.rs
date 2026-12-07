@@ -525,4 +525,35 @@ impl MemoryStore {
         tx.commit()?;
         Ok(targets.len())
     }
+
+    pub fn purge_items_by_ids(&self, item_ids: &[String]) -> Result<usize> {
+        if item_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut deleted = 0;
+        let tx = self.conn.unchecked_transaction()?;
+        for id in item_ids {
+            deleted += tx.execute("DELETE FROM memory_items WHERE id = ?1", params![id])?;
+            tx.execute("DELETE FROM fts_memories WHERE record_id = ?1", params![id])?;
+            tx.execute("DELETE FROM fts_chunks WHERE record_id = ?1", params![id])?;
+            tx.execute(
+                "DELETE FROM memory_vectors WHERE record_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM memory_chunk_vectors WHERE record_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM memory_links WHERE source_id = ?1 OR target_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM conversation_injections WHERE record_id = ?1",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
 }

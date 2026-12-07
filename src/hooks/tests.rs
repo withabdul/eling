@@ -27,3 +27,37 @@ fn system_pid_alive_detects_current_and_absent_pids() {
     assert!(system_pid_alive(std::process::id()));
     assert!(!system_pid_alive(999_999_999));
 }
+
+#[test]
+fn format_tool_receipt_only_matches_actual_verification_commands() {
+    let valid = [
+        "cargo clippy --all-targets",
+        "rtk cargo test",
+        "bun test",
+        "npm run build",
+        "pytest tests/unit",
+        "RUST_LOG=info cargo check",
+    ];
+    for cmd in valid {
+        let args = serde_json::json!({ "CommandLine": cmd });
+        assert!(
+            format_tool_receipt("run_command", Some(&args)).is_some(),
+            "expected receipt for: {cmd}"
+        );
+    }
+
+    let invalid = [
+        "rtk rg -n \"tests\" src tests examples",
+        "$env:GH_TOK = (gh auth token); bun -e \"const h = {'User-Agent':'eling-ci-check'}\"",
+        "Test-Path \"C:\\Program Files\\LibreOffice\\program\\soffice.exe\"",
+        "rustfmt --edition 2021 tests/core_tests/sleep.rs; git add tests/core_tests/sleep.rs",
+        "python \"C:\\Users\\hp\\scratch\\build_doc.py\"",
+    ];
+    for cmd in invalid {
+        let args = serde_json::json!({ "CommandLine": cmd });
+        assert!(
+            format_tool_receipt("run_command", Some(&args)).is_none(),
+            "did not expect receipt for: {cmd}"
+        );
+    }
+}

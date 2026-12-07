@@ -17,6 +17,7 @@ use crate::core::error::Result;
 use crate::core::fast_path::{execute_fast_path_for_author, FastPathOutcome};
 use crate::http::embedder::Embedder;
 use crate::retrieval::{render_context_blocks, HybridRetriever};
+use crate::sleep::{is_routine_tool_receipt, passes_admission_gate};
 use crate::store::MemoryStore;
 
 pub use adapter::{dispatch_hook, HookDispatch, HookEventKind, HookHarness};
@@ -264,7 +265,14 @@ pub fn handle_pre_invocation(
     recall_query.conversation_id = input.common.conversation_id.clone();
 
     let retriever = HybridRetriever::new(store, embedder);
-    let recalled = retriever.recall_and_record_delta(&recall_query)?;
+    let mut recalled = retriever.recall_and_record_delta(&recall_query)?;
+    recalled
+        .raw_evidence
+        .retain(|c| !is_routine_tool_receipt(&c.content) && passes_admission_gate(&c.content));
+    recalled.distilled_notes.retain(|c| {
+        !is_routine_tool_receipt(&c.content)
+            && (c.verification_status.is_verified() || passes_admission_gate(&c.content))
+    });
     let rendered = render_context_blocks(&recalled, false);
     if !rendered.is_empty() {
         messages.push(rendered);
@@ -476,29 +484,149 @@ fn format_tool_receipt(tool_name: &str, args: Option<&Value>) -> Option<String> 
     if cmd.is_empty() || cmd.lines().count() > 4 {
         return None;
     }
-    let has_verification_verb = cmd
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-        .any(|tok| {
-            matches!(
-                tok.to_lowercase().as_str(),
-                "test"
-                    | "tests"
-                    | "clippy"
-                    | "lint"
-                    | "check"
-                    | "build"
-                    | "pytest"
-                    | "jest"
-                    | "vitest"
-                    | "tsc"
-                    | "eslint"
-                    | "ruff"
-                    | "mypy"
-            )
-        });
-    if !has_verification_verb {
+    if !command_has_verification_verb(cmd) {
         return None;
     }
     let compact: String = cmd.replace(['\r', '\n'], " ").chars().take(240).collect();
     Some(format!("Verified command succeeded: {compact}"))
+}
+
+fn command_has_verification_verb(cmd: &str) -> bool {
+    split_shell_segments(cmd)
+        .into_iter()
+        .any(segment_is_verification_command)
+}
+
+fn split_shell_segments(cmd: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let bytes = cmd.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            let is_double_sep = i + 1 < bytes.len()
+                && ((b == b'&' && bytes[i + 1] == b'&') || (b == b'|' && bytes[i + 1] == b'|'));
+            let is_single_sep = matches!(b, b';' | b'|' | b'\n' | b'\r');
+            if is_double_sep || is_single_sep {
+                let seg = cmd[start..i].trim();
+                if !seg.is_empty() {
+                    segments.push(seg);
+                }
+                i += if is_double_sep { 2 } else { 1 };
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let tail = cmd[start..].trim();
+    if !tail.is_empty() {
+        segments.push(tail);
+    }
+    segments
+}
+
+fn segment_is_verification_command(segment: &str) -> bool {
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    if tokens.is_empty() {
+        return false;
+    }
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        let tok = tokens[idx];
+        if tok.starts_with("$env:") {
+            return false;
+        }
+        if tok.contains('=') && !tok.starts_with('-') {
+            idx += 1;
+            continue;
+        }
+        let norm = normalize_exe_name(tok);
+        if matches!(
+            norm.as_str(),
+            "rtk" | "npx" | "bunx" | "uv" | "env" | "sudo" | "time" | "exec"
+        ) {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+    let Some(raw_exe) = tokens.get(idx) else {
+        return false;
+    };
+    let exe = normalize_exe_name(raw_exe);
+    let rest = &tokens[idx + 1..];
+    let arg1 = rest.first().map(|s| s.to_lowercase());
+    let arg2 = rest.get(1).map(|s| s.to_lowercase());
+
+    if matches!(
+        exe.as_str(),
+        "pytest"
+            | "jest"
+            | "vitest"
+            | "tsc"
+            | "eslint"
+            | "ruff"
+            | "mypy"
+            | "clippy-driver"
+            | "cargo-clippy"
+    ) {
+        return true;
+    }
+    if exe == "rustfmt" {
+        return rest.iter().any(|a| *a == "--check");
+    }
+    if exe == "cargo" {
+        return matches!(arg1.as_deref(), Some("test" | "clippy" | "check" | "build"))
+            || (arg1.as_deref() == Some("fmt") && rest.iter().any(|a| *a == "--check"));
+    }
+    if matches!(exe.as_str(), "bun" | "npm" | "pnpm" | "yarn") {
+        let sub = if arg1.as_deref() == Some("run") {
+            arg2.as_deref()
+        } else {
+            arg1.as_deref()
+        };
+        return matches!(
+            sub,
+            Some("test" | "tests" | "build" | "lint" | "typecheck" | "check")
+        );
+    }
+    if exe == "go" {
+        return matches!(arg1.as_deref(), Some("test" | "build" | "vet"));
+    }
+    if matches!(exe.as_str(), "python" | "python3") {
+        return arg1.as_deref() == Some("-m")
+            && matches!(
+                arg2.as_deref(),
+                Some("pytest" | "unittest" | "mypy" | "ruff")
+            );
+    }
+    false
+}
+
+fn normalize_exe_name(token: &str) -> String {
+    let trimmed = token.trim_matches(|c| c == '"' || c == '\'');
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_lowercase();
+    base.strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".cmd"))
+        .or_else(|| base.strip_suffix(".bat"))
+        .unwrap_or(&base)
+        .to_string()
 }

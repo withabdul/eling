@@ -25,8 +25,13 @@ use crate::http::embedder::{format_embedding_gemma_titled_document, Embedder};
 use crate::http::llm::LlmConsolidationClient;
 use crate::store::{ChunkVectorEntry, MemoryStore};
 
-pub use curation::{apply_decay, cluster_and_prune_tool_failures, fold_episodic_notes};
-pub use heuristic::{anchor_relative_dates, passes_admission_gate, HeuristicConsolidator};
+pub use curation::{
+    apply_decay, cluster_and_prune_tool_failures, fold_episodic_notes, prune_noisy_episodic_notes,
+};
+pub use heuristic::{
+    anchor_relative_dates, is_routine_tool_receipt, is_salient_episodic_note,
+    passes_admission_gate, HeuristicConsolidator,
+};
 
 const SLEEP_LEASE_KEY: &str = "sleep_consolidator";
 const DEFAULT_EMBED_REQUEST_BATCH_SIZE: usize = 8;
@@ -78,6 +83,8 @@ pub struct SleepReport {
     pub descendants_repaired: usize,
     pub failures_distilled: usize,
     pub failed_events_pruned: usize,
+    #[serde(default)]
+    pub noisy_items_pruned: usize,
     pub items_folded: usize,
     pub items_decayed: usize,
     #[serde(default)]
@@ -306,6 +313,7 @@ impl<'a> SleepConsolidator<'a> {
         report.failures_distilled = failures_distilled;
         report.failed_events_pruned = failed_events_pruned;
 
+        report.noisy_items_pruned = prune_noisy_episodic_notes(self.store)?;
         report.items_folded = fold_episodic_notes(self.store)?;
         report.items_decayed = apply_decay(
             self.store,

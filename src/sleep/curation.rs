@@ -7,6 +7,7 @@ use crate::core::domain::{
 };
 use crate::core::error::Result;
 use crate::core::similarity::{jaccard_similarity, meaningful_tokens};
+use crate::sleep::heuristic::{is_routine_tool_receipt, is_salient_episodic_note};
 use crate::store::MemoryStore;
 
 const FAILURE_CLUSTER_THRESHOLD: f64 = 0.45;
@@ -224,6 +225,46 @@ pub fn fold_episodic_notes(store: &MemoryStore) -> Result<usize> {
     }
 
     Ok(total_folded)
+}
+
+pub fn prune_noisy_episodic_notes(store: &MemoryStore) -> Result<usize> {
+    let notes = store.list_active_items_by_type_all_scopes(ItemType::EpisodicNote, 500)?;
+    if notes.is_empty() {
+        return Ok(0);
+    }
+    let noise_ids: Vec<String> = notes
+        .into_iter()
+        .filter(is_noisy_episodic_item)
+        .map(|item| item.id)
+        .collect();
+    store.purge_items_by_ids(&noise_ids)
+}
+
+fn is_noisy_episodic_item(item: &MemoryItem) -> bool {
+    if item.verification_status == VerificationStatus::UserConfirmed {
+        return false;
+    }
+    if is_routine_tool_receipt(&item.content) {
+        return true;
+    }
+    if item.verification_status == VerificationStatus::ToolVerified {
+        return false;
+    }
+    let body = strip_folded_prefixes(&item.content);
+    !is_salient_episodic_note(body, false)
+}
+
+fn strip_folded_prefixes(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("[Folded ") {
+            if let Some(close_idx) = rest.find(']') {
+                text = &rest[close_idx + 1..];
+                continue;
+            }
+        }
+        return trimmed;
+    }
 }
 
 pub fn apply_decay(
