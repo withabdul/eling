@@ -15,6 +15,7 @@ use crate::core::domain::{
 };
 use crate::core::error::Result;
 use crate::core::fast_path::{execute_fast_path_for_author, FastPathOutcome};
+use crate::http::decision::{filter_and_rerank_candidates, DecisionClient, DecisionConfig};
 use crate::http::embedder::Embedder;
 use crate::retrieval::{render_context_blocks, HybridRetriever};
 use crate::sleep::{is_routine_tool_receipt, passes_admission_gate};
@@ -115,6 +116,7 @@ pub struct HookContext {
     pub spawn_sleep: bool,
     pub default_space: Option<String>,
     pub default_author: Option<String>,
+    pub decision_filter: bool,
     pub global_config: GlobalConfig,
 }
 
@@ -124,6 +126,7 @@ impl HookContext {
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(DEFAULT_WATERMARK_TOKENS);
+        let decision_filter = DecisionConfig::from_env().pre_invocation_filter;
         Self {
             db_path,
             rules_md_path,
@@ -131,6 +134,7 @@ impl HookContext {
             spawn_sleep: true,
             default_space: None,
             default_author: None,
+            decision_filter,
             global_config: load_global_config(None),
         }
     }
@@ -190,6 +194,17 @@ pub fn handle_session_start(
 pub fn handle_pre_invocation(
     store: &MemoryStore,
     embedder: &dyn Embedder,
+    input: &PreInvocationInput,
+    ctx: &HookContext,
+    scope_override: Option<&ScopeUri>,
+) -> Result<PreInvocationOutput> {
+    handle_pre_invocation_with_decision(store, embedder, None, input, ctx, scope_override)
+}
+
+pub fn handle_pre_invocation_with_decision(
+    store: &MemoryStore,
+    embedder: &dyn Embedder,
+    decision: Option<&dyn DecisionClient>,
     input: &PreInvocationInput,
     ctx: &HookContext,
     scope_override: Option<&ScopeUri>,
@@ -273,6 +288,20 @@ pub fn handle_pre_invocation(
         !is_routine_tool_receipt(&c.content)
             && (c.verification_status.is_verified() || passes_admission_gate(&c.content))
     });
+    if ctx.decision_filter {
+        let owned_client;
+        let client: &dyn DecisionClient = match decision {
+            Some(c) => c,
+            None => {
+                owned_client = DecisionConfig::from_env().build();
+                owned_client.as_ref()
+            }
+        };
+        if !client.is_heuristic() {
+            filter_and_rerank_candidates(client, user_input, &mut recalled.raw_evidence);
+            filter_and_rerank_candidates(client, user_input, &mut recalled.distilled_notes);
+        }
+    }
     let rendered = render_context_blocks(&recalled, false);
     if !rendered.is_empty() {
         messages.push(rendered);

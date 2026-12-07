@@ -1,3 +1,4 @@
+mod curation;
 mod events;
 mod forget;
 mod items;
@@ -18,6 +19,9 @@ use crate::core::domain::{
 };
 use crate::core::error::Result;
 
+pub use curation::{
+    ConflictResolutionReport, ItemInspection, RejectOutcome, ReviewFilter, ReviewListMode,
+};
 pub use migrate::{MigrateDbReport, ScopeSummary};
 pub use search::{
     build_phrase_fts_query, build_safe_fts_query, extract_quoted_spans, is_retrieval_stopword,

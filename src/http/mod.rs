@@ -1,3 +1,4 @@
+pub mod decision;
 pub mod embedder;
 pub mod llm;
 

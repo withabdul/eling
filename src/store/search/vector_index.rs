@@ -308,7 +308,7 @@ pub(super) fn dot_product_le_bytes(normalized_query: &[f32], blob: &[u8]) -> f64
     dot
 }
 
-pub(super) fn decode_f32_le_bytes(blob: &[u8]) -> Vec<f32> {
+pub(crate) fn decode_f32_le_bytes(blob: &[u8]) -> Vec<f32> {
     blob.chunks_exact(4)
         .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
         .collect()

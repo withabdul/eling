@@ -1,7 +1,10 @@
+mod cli_review;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use std::io::{self, Read};
 use std::path::PathBuf;
 
+use cli_review::{handle_review_command, ReviewCommands};
 use eling::core::config::{
     default_eling_dir, load_global_config, resolve_context, resolve_db_path,
     write_workspace_config, WorkspaceConfig, DEFAULT_SPACE,
@@ -14,6 +17,7 @@ use eling::core::fast_path::sync_standing_rules_file;
 use eling::hooks::{
     dispatch_hook, system_pid_alive, HookContext, HookDispatch, HookEventKind, HookHarness,
 };
+use eling::http::decision::DecisionConfig;
 use eling::http::embedder::EmbedderConfig;
 use eling::http::llm::LlmConfig;
 use eling::mcp::McpServer;
@@ -109,7 +113,15 @@ enum Commands {
         #[arg(long)]
         reembed: bool,
         #[arg(long)]
+        semantic_dedup: bool,
+        #[arg(long)]
+        llm_fold: bool,
+        #[arg(long)]
         json: bool,
+    },
+    Review {
+        #[command(subcommand)]
+        action: ReviewCommands,
     },
     RulesSync,
     MigrateDb {
@@ -336,19 +348,32 @@ fn run() -> Result<()> {
         Commands::Sleep {
             batch_limit,
             reembed,
+            semantic_dedup,
+            llm_fold,
             json,
         } => {
             let embedder = EmbedderConfig::from_env_for_sleep().build();
             let llm = LlmConfig::from_env().build();
+            let decision = DecisionConfig::from_env().build();
             let mut config = ConsolidatorConfig::new(resolved.write_scope, rules_md_path);
             config.batch_limit = batch_limit;
             config.reembed = reembed;
+            if semantic_dedup {
+                config.semantic_dedup = true;
+            }
+            if llm_fold {
+                config.llm_fold = true;
+            }
             let consolidator =
-                SleepConsolidator::new(&store, llm.as_ref(), embedder.as_ref(), config);
+                SleepConsolidator::new(&store, llm.as_ref(), embedder.as_ref(), config)
+                    .with_decision_client(decision.as_ref());
             let report = consolidator.run_once(std::process::id(), system_pid_alive)?;
             if json {
                 println!("{}", serde_json::to_string(&report)?);
             }
+        }
+        Commands::Review { action } => {
+            handle_review_command(&store, &resolved, rules_md_path.as_deref(), action)?;
         }
         Commands::RulesSync => {
             let target = rules_md_path.unwrap_or_else(|| PathBuf::from("rules/AGENTS.md"));

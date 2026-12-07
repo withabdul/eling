@@ -172,8 +172,8 @@ fn is_semantic_fact_cue(lower: &str) -> bool {
         || lower.contains("sekarang pakai ")
 }
 
-fn classify_event_heuristically(event: &MemoryEvent, lower: &str) -> ItemType {
-    if event.verification_status.is_verified() && is_explicit_procedural_cue(lower) {
+pub fn classify_text_heuristically(lower: &str, is_verified: bool) -> ItemType {
+    if is_verified && is_explicit_procedural_cue(lower) {
         return ItemType::ProceduralSkill;
     }
     if is_standing_rule_cue(lower) {
@@ -186,6 +186,10 @@ fn classify_event_heuristically(event: &MemoryEvent, lower: &str) -> ItemType {
         return ItemType::SemanticFact;
     }
     ItemType::EpisodicNote
+}
+
+fn classify_event_heuristically(event: &MemoryEvent, lower: &str) -> ItemType {
+    classify_text_heuristically(lower, event.verification_status.is_verified())
 }
 
 fn is_explicit_procedural_cue(lower: &str) -> bool {
@@ -427,6 +431,32 @@ fn has_mid_sentence_named_entity(content: &str) -> bool {
         }
     }
     false
+}
+
+pub fn build_candidate_from_assessment(
+    event: &MemoryEvent,
+    item_type: ItemType,
+    confidence: f64,
+) -> ExtractedCandidate {
+    let anchored = anchor_relative_dates(&event.content_raw, &event.occurred_at);
+    let supersedes_hint = if matches!(
+        item_type,
+        ItemType::StandingRule | ItemType::Preference | ItemType::SemanticFact
+    ) {
+        Some(anchored.clone())
+    } else {
+        None
+    };
+    let entities = extract_simple_entities(&anchored);
+    ExtractedCandidate {
+        item_type,
+        content: anchored,
+        source_event_ids: vec![event.id.clone()],
+        valid_from: Some(event.occurred_at.clone()),
+        supersedes_hint,
+        confidence: confidence.clamp(0.0, 1.0),
+        entities,
+    }
 }
 
 fn extract_simple_entities(content: &str) -> Vec<(String, String)> {

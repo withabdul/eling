@@ -295,3 +295,259 @@ fn sleep_phase2_crt_surfaces_disagreement_downgrades_unverified_and_quarantines_
     assert!(store.get_effective_trust("eve", &eve_domain)? < BASELINE_TRUST);
     Ok(())
 }
+
+#[test]
+fn sleep_uses_decision_client_for_admission_classification_and_conflict() -> Result<()> {
+    use eling::http::decision::{
+        DecisionAnswer, DecisionClient, DecisionRequest, DecisionResponse,
+    };
+    use std::collections::BTreeMap;
+
+    struct ScriptedDecisionClient;
+    impl DecisionClient for ScriptedDecisionClient {
+        fn provider_name(&self) -> &str {
+            "scripted"
+        }
+
+        fn evaluate(&self, request: &DecisionRequest) -> Result<DecisionResponse> {
+            let mut answers = BTreeMap::new();
+            if request.questions.contains_key("conflict_action") {
+                answers.insert(
+                    "conflict_action".to_string(),
+                    DecisionAnswer::Choice {
+                        selected: "unrelated".to_string(),
+                        probabilities: BTreeMap::new(),
+                        confidence: 0.90,
+                    },
+                );
+                answers.insert(
+                    "is_poisoning".to_string(),
+                    DecisionAnswer::Noul {
+                        probability: 0.01,
+                        confidence: 0.95,
+                    },
+                );
+            } else {
+                let drop_it = request.context.contains("just chatting");
+                answers.insert(
+                    "admit".to_string(),
+                    DecisionAnswer::Noul {
+                        probability: if drop_it { 0.08 } else { 0.94 },
+                        confidence: 0.92,
+                    },
+                );
+                answers.insert(
+                    "salience".to_string(),
+                    DecisionAnswer::Score {
+                        score: if drop_it { 0.2 } else { 2.8 },
+                        probabilities: BTreeMap::new(),
+                        confidence: 0.90,
+                    },
+                );
+                answers.insert(
+                    "item_type".to_string(),
+                    DecisionAnswer::Choice {
+                        selected: if drop_it {
+                            "drop".to_string()
+                        } else {
+                            "semantic_fact".to_string()
+                        },
+                        probabilities: BTreeMap::new(),
+                        confidence: 0.93,
+                    },
+                );
+                answers.insert(
+                    "poisoning".to_string(),
+                    DecisionAnswer::Noul {
+                        probability: 0.02,
+                        confidence: 0.95,
+                    },
+                );
+            }
+            Ok(DecisionResponse {
+                provider: "scripted".to_string(),
+                answers,
+                fallback_used: false,
+            })
+        }
+    }
+
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    store.append_event(NewEvent {
+        session_id: "s-dec".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "abdul".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "API port is 8081 for staging gateway".to_string(),
+        occurred_at: Some("2026-12-07T08:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    store.append_event(NewEvent {
+        session_id: "s-dec".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "abdul".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "We are just chatting about random weather details today".to_string(),
+        occurred_at: Some("2026-12-07T08:01:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+
+    let config = ConsolidatorConfig::new(scope.clone(), None);
+    let consolidator =
+        SleepConsolidator::new(&store, &HeuristicConsolidator, &NoopEmbedder, config)
+            .with_decision_client(&ScriptedDecisionClient);
+    let report = consolidator.run_once(6162, |_| false)?;
+
+    assert_eq!(report.items_created, 1);
+    let facts = store.list_active_items_by_type(&scope, ItemType::SemanticFact, 10)?;
+    assert_eq!(facts.len(), 1);
+    assert!(facts[0].content.contains("8081"));
+    Ok(())
+}
+
+#[test]
+fn sleep_opt_in_semantic_dedup_and_llm_folding() -> Result<()> {
+    use eling::core::domain::{CandidateKind, MemoryEvent, MemoryItem};
+    use eling::http::llm::{ExtractedCandidate, LlmConsolidationClient};
+
+    struct FoldingMockLlm;
+    impl LlmConsolidationClient for FoldingMockLlm {
+        fn extract_items(&self, events: &[MemoryEvent]) -> Result<Vec<ExtractedCandidate>> {
+            HeuristicConsolidator.extract_items(events)
+        }
+
+        fn summarize_cluster(&self, day_key: &str, items: &[MemoryItem]) -> Result<Option<String>> {
+            Ok(Some(format!(
+                "Synthesized {} gateway milestones for {day_key}",
+                items.len()
+            )))
+        }
+    }
+
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    let e1 = store.append_event(NewEvent {
+        session_id: "s-opt".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "abdul".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "Completed gateway schema review on 2026-12-07".to_string(),
+        occurred_at: Some("2026-12-07T09:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    let e2 = store.append_event(NewEvent {
+        session_id: "s-opt".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "abdul".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "Finished gateway schema rollout notes on 2026-12-07".to_string(),
+        occurred_at: Some("2026-12-07T10:00:00Z".to_string()),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    store.mark_events_consolidated(&[e1.id.clone(), e2.id.clone()], "2026-12-07T10:05:00Z")?;
+
+    let n1 = store.insert_item(NewMemoryItem {
+        item_type: ItemType::EpisodicNote,
+        scope_uri: scope.clone(),
+        author_id: "abdul".to_string(),
+        content: "Gateway schema review completed on 2026-12-07".to_string(),
+        source_event_ids: vec![e1.id.clone()],
+        valid_from: Some("2026-12-07T09:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.8,
+        verification_status: VerificationStatus::Unverified,
+    })?;
+    let n2 = store.insert_item(NewMemoryItem {
+        item_type: ItemType::EpisodicNote,
+        scope_uri: scope.clone(),
+        author_id: "abdul".to_string(),
+        content: "Gateway schema rollout verified on 2026-12-07".to_string(),
+        source_event_ids: vec![e2.id.clone()],
+        valid_from: Some("2026-12-07T10:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.85,
+        verification_status: VerificationStatus::Unverified,
+    })?;
+
+    let f1 = store.insert_item(NewMemoryItem {
+        item_type: ItemType::SemanticFact,
+        scope_uri: scope.clone(),
+        author_id: "abdul".to_string(),
+        content: "Primary runtime is Bun for local tooling".to_string(),
+        source_event_ids: vec![e1.id],
+        valid_from: Some("2026-12-07T09:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.80,
+        verification_status: VerificationStatus::Unverified,
+    })?;
+    let f2 = store.insert_item(NewMemoryItem {
+        item_type: ItemType::SemanticFact,
+        scope_uri: scope.clone(),
+        author_id: "abdul".to_string(),
+        content: "Use Bun runtime for local JS scripts".to_string(),
+        source_event_ids: vec![e2.id],
+        valid_from: Some("2026-12-07T10:00:00Z".to_string()),
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 0.90,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+
+    store.upsert_vector(
+        &n1.id,
+        CandidateKind::CuratedItem,
+        &scope,
+        "mock",
+        &[1.0, 0.0],
+    )?;
+    store.upsert_vector(
+        &n2.id,
+        CandidateKind::CuratedItem,
+        &scope,
+        "mock",
+        &[0.99, 0.14],
+    )?;
+    store.upsert_vector(
+        &f1.id,
+        CandidateKind::CuratedItem,
+        &scope,
+        "mock",
+        &[0.0, 1.0],
+    )?;
+    store.upsert_vector(
+        &f2.id,
+        CandidateKind::CuratedItem,
+        &scope,
+        "mock",
+        &[0.02, 0.999],
+    )?;
+
+    let mut config = ConsolidatorConfig::new(scope.clone(), None);
+    config.semantic_dedup = true;
+    config.llm_fold = true;
+    let consolidator = SleepConsolidator::new(&store, &FoldingMockLlm, &NoopEmbedder, config);
+    let report = consolidator.run_once(6163, |_| false)?;
+
+    assert_eq!(report.items_folded, 2);
+    assert_eq!(report.items_deduped, 1);
+
+    let active_notes = store.list_active_items_by_type(&scope, ItemType::EpisodicNote, 10)?;
+    assert_eq!(active_notes.len(), 1);
+    assert!(active_notes[0]
+        .content
+        .contains("Synthesized 2 gateway milestones for 2026-12-07"));
+
+    let active_facts = store.list_active_items_by_type(&scope, ItemType::SemanticFact, 10)?;
+    assert_eq!(active_facts.len(), 1);
+    assert_eq!(active_facts[0].id, f2.id);
+    assert_eq!(active_facts[0].source_event_ids.len(), 2);
+    Ok(())
+}

@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
-use crate::core::domain::{ItemType, MemoryEvent};
+use crate::core::domain::{ItemType, MemoryEvent, MemoryItem};
 use crate::core::error::{ElingError, Result};
+use crate::core::governance::detect_poisoning_pattern;
 use crate::http::{build_agent, normalize_base_url};
 use crate::sleep::heuristic::HeuristicConsolidator;
 
@@ -20,6 +21,11 @@ pub struct ExtractedCandidate {
 
 pub trait LlmConsolidationClient: Send + Sync {
     fn extract_items(&self, events: &[MemoryEvent]) -> Result<Vec<ExtractedCandidate>>;
+
+    fn summarize_cluster(&self, day_key: &str, items: &[MemoryItem]) -> Result<Option<String>> {
+        let _ = (day_key, items);
+        Ok(None)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +187,54 @@ impl LlmConsolidationClient for OpenAiCompatibleLlm {
             Err(err) => fallback_heuristic("openai", &format!("http request: {err}"), events),
         }
     }
+
+    fn summarize_cluster(&self, day_key: &str, items: &[MemoryItem]) -> Result<Option<String>> {
+        if items.len() < 2 {
+            return Ok(None);
+        }
+        let prompt = build_folding_prompt(day_key, items);
+        let url = format!("{}/chat/completions", self.base_url);
+        let req_body = OpenAiChatRequest {
+            model: &self.model,
+            temperature: 0.0,
+            messages: vec![
+                OpenAiMessage {
+                    role: "system",
+                    content: FOLDING_SYSTEM_PROMPT.to_string(),
+                },
+                OpenAiMessage {
+                    role: "user",
+                    content: prompt,
+                },
+            ],
+        };
+        let result = self
+            .agent
+            .post(&url)
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .send_json(&req_body);
+        match result {
+            Ok(mut resp) => match resp.body_mut().read_json::<OpenAiChatResponse>() {
+                Ok(parsed) => {
+                    let raw = parsed
+                        .choices
+                        .into_iter()
+                        .next()
+                        .map(|c| c.message.content)
+                        .unwrap_or_default();
+                    Ok(sanitize_folded_summary(&raw))
+                }
+                Err(err) => {
+                    eprintln!("eling warning: openai folding fallback ({err})");
+                    Ok(None)
+                }
+            },
+            Err(err) => {
+                eprintln!("eling warning: openai folding fallback ({err})");
+                Ok(None)
+            }
+        }
+    }
 }
 
 pub struct GeminiLlm {
@@ -289,6 +343,53 @@ impl LlmConsolidationClient for GeminiLlm {
             Err(err) => fallback_heuristic("gemini", &format!("http request: {err}"), events),
         }
     }
+
+    fn summarize_cluster(&self, day_key: &str, items: &[MemoryItem]) -> Result<Option<String>> {
+        if items.len() < 2 {
+            return Ok(None);
+        }
+        let prompt = format!(
+            "{}\n\n{}",
+            FOLDING_SYSTEM_PROMPT,
+            build_folding_prompt(day_key, items)
+        );
+        let url = format!(
+            "{}/models/{}:generateContent?key={}",
+            self.base_url, self.model, self.api_key
+        );
+        let body = GeminiRequest {
+            contents: vec![GeminiContent {
+                role: "user",
+                parts: vec![GeminiPart { text: prompt }],
+            }],
+            generation_config: GeminiGenerationConfig {
+                temperature: 0.0,
+                response_mime_type: "text/plain",
+            },
+        };
+        match self.agent.post(&url).send_json(&body) {
+            Ok(mut resp) => match resp.body_mut().read_json::<GeminiResponse>() {
+                Ok(parsed) => {
+                    let raw = parsed
+                        .candidates
+                        .into_iter()
+                        .next()
+                        .and_then(|c| c.content.parts.into_iter().next())
+                        .map(|p| p.text)
+                        .unwrap_or_default();
+                    Ok(sanitize_folded_summary(&raw))
+                }
+                Err(err) => {
+                    eprintln!("eling warning: gemini folding fallback ({err})");
+                    Ok(None)
+                }
+            },
+            Err(err) => {
+                eprintln!("eling warning: gemini folding fallback ({err})");
+                Ok(None)
+            }
+        }
+    }
 }
 
 fn parse_or_fallback(
@@ -336,6 +437,38 @@ fn build_consolidation_prompt(events: &[MemoryEvent]) -> String {
         ));
     }
     out
+}
+
+const FOLDING_SYSTEM_PROMPT: &str = "\
+You are Eling's memory curator. Combine the related episodic notes from the same day into one concise standalone summary.
+Preserve all ISO-8601 dates, technical names, file paths, versions, and concrete decisions.
+Return plain text only (no markdown fences, no bullet list, max 520 characters).";
+
+fn build_folding_prompt(day_key: &str, items: &[MemoryItem]) -> String {
+    let mut out = format!("Day: {day_key}\nNotes:\n");
+    for item in items {
+        out.push_str(&format!(
+            "- [{} | {}] {}\n",
+            item.valid_from,
+            item.author_id,
+            item.content.replace('\n', " ")
+        ));
+    }
+    out
+}
+
+fn sanitize_folded_summary(raw: &str) -> Option<String> {
+    let compact = raw
+        .trim()
+        .trim_matches('"')
+        .replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if compact.len() < 12 || detect_poisoning_pattern(&compact).is_some() {
+        return None;
+    }
+    Some(compact)
 }
 
 pub fn parse_llm_candidates(raw: &str) -> Result<Vec<ExtractedCandidate>> {

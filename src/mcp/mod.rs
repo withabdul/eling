@@ -1,3 +1,4 @@
+mod review;
 mod tools;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ use crate::core::domain::{
 use crate::core::error::Result;
 use crate::core::fast_path::{store_remembered_item, sync_standing_rules_file, RememberRequest};
 use crate::hooks::system_pid_alive;
+use crate::http::decision::DecisionConfig;
 use crate::http::embedder::Embedder;
 use crate::http::llm::LlmConfig;
 use crate::retrieval::{render_context_blocks, HybridRetriever};
@@ -183,6 +185,7 @@ impl<'a> McpServer<'a> {
             "memory_ingest" => self.tool_memory_ingest(&args),
             "memory_remember" => self.tool_memory_remember(&args),
             "memory_sleep" => self.tool_memory_sleep(&args),
+            "memory_review" => self.tool_memory_review(&args),
             _ => Err(format!("unknown tool: {name}")),
         };
 
@@ -567,13 +570,23 @@ impl<'a> McpServer<'a> {
             .get("reembed")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let semantic_dedup = args.get("semantic_dedup").and_then(Value::as_bool);
+        let llm_fold = args.get("llm_fold").and_then(Value::as_bool);
 
         let llm = LlmConfig::from_env().build();
+        let decision = DecisionConfig::from_env().build();
         let mut config = ConsolidatorConfig::new(scope, self.rules_md_path.map(Path::to_path_buf));
         config.batch_limit = batch_limit;
         config.reembed = reembed;
+        if let Some(enabled) = semantic_dedup {
+            config.semantic_dedup = enabled;
+        }
+        if let Some(enabled) = llm_fold {
+            config.llm_fold = enabled;
+        }
 
-        let consolidator = SleepConsolidator::new(self.store, llm.as_ref(), self.embedder, config);
+        let consolidator = SleepConsolidator::new(self.store, llm.as_ref(), self.embedder, config)
+            .with_decision_client(decision.as_ref());
         let report = consolidator
             .run_once(std::process::id(), system_pid_alive)
             .map_err(|e| e.to_string())?;

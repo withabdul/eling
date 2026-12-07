@@ -123,14 +123,59 @@ pub(crate) fn tool_definitions() -> Value {
             },
             {
                 "name": "memory_sleep",
-                "description": "Run one-shot off-path sleep consolidation (date anchoring, failure clustering, note folding, decay, vector backfill, and AGENTS.md sync).",
+                "description": "Run one-shot off-path sleep consolidation (date anchoring, failure clustering, note folding, decay, vector backfill, optional semantic dedup / LLM folding, and AGENTS.md sync).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "scope_uri": { "type": "string", "description": "Optional default Scope URI for consolidation" },
                         "space": { "type": "string", "description": "Optional target space name" },
                         "batch_limit": { "type": "integer", "description": "Maximum unconsolidated events to process (1-500, default 100)" },
-                        "reembed": { "type": "boolean", "description": "Clear existing vectors and backfill all records with the active embedding model/dims (default false)" }
+                        "reembed": { "type": "boolean", "description": "Clear existing vectors and backfill all records with the active embedding model/dims (default false)" },
+                        "semantic_dedup": { "type": "boolean", "description": "Opt-in semantic deduplication over embedded active memory items (default false)" },
+                        "llm_fold": { "type": "boolean", "description": "Opt-in LLM-assisted summarization when folding episodic note clusters (default false)" }
+                    }
+                }
+            },
+            {
+                "name": "memory_review",
+                "description": "Manual memory curation workflow: list/inspect unverified or CONTESTED items, approve, edit content/type, reject/purge, or resolve contested claims.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["list", "inspect", "approve", "edit", "reject", "resolve"],
+                            "description": "Curation action (default list)"
+                        },
+                        "item_id": { "type": "string", "description": "Target Memory Item ID (required for inspect, approve, edit, reject)" },
+                        "winner_id": { "type": "string", "description": "Winning Memory Item ID (required for resolve)" },
+                        "loser_ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional extra losing Memory Item IDs to supersede during resolve"
+                        },
+                        "content": { "type": "string", "description": "Updated or merged content for approve, edit, or resolve" },
+                        "item_type": {
+                            "type": "string",
+                            "enum": ["standing_rule", "preference", "semantic_fact", "procedural_skill", "episodic_note"],
+                            "description": "Optional item type filter (list) or new item type (approve, edit)"
+                        },
+                        "status": {
+                            "type": "string",
+                            "enum": ["review", "unverified", "contested", "active", "all"],
+                            "description": "List filter mode (default review: unverified active + contested)"
+                        },
+                        "verified": { "type": "boolean", "description": "Set verification status to user_confirmed (true) or unverified (false) during edit" },
+                        "purge": { "type": "boolean", "description": "Permanently scrub item row and indexes during reject (default false soft-delete)" },
+                        "scope_uri": { "type": "string", "description": "Optional Scope URI filter for list" },
+                        "space": { "type": "string", "description": "Optional space name filter for list" },
+                        "read_scopes": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional list of Scope URIs or space names for list"
+                        },
+                        "author_id": { "type": "string", "description": "Optional author filter for list" },
+                        "limit": { "type": "integer", "description": "Maximum number of items for list (1-100, default 25)" }
                     }
                 }
             }

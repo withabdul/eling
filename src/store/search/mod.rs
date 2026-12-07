@@ -14,6 +14,7 @@ use crate::core::domain::CandidateKind;
 pub use query::{
     build_phrase_fts_query, build_safe_fts_query, extract_quoted_spans, is_retrieval_stopword,
 };
+pub(crate) use vector_index::decode_f32_le_bytes;
 pub use vector_index::ScopedVectorIndex;
 pub use vector_store::ChunkVectorEntry;
 

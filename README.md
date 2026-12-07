@@ -117,7 +117,7 @@ Download `eling-cli-<target>.zip` (or `.tar.gz`), extract into `~/.eling/` (bina
 | **Codex CLI** | `integrations/codex/hooks.json`, `integrations/codex/config.mcp.toml` | `eling hook --harness codex <event>` + MCP + `AGENTS.md` |
 | **Cursor** | `integrations/cursor/hooks.json`, `integrations/cursor/mcp.json` | `eling hook --harness cursor <event>` + MCP |
 | **OpenCode** | `integrations/opencode/opencode.json`, `integrations/opencode/eling-plugin.ts` | Native MCP + thin Bun plugin + `AGENTS.md` |
-| **Any MCP Client** | `integrations/mcp/generic.json` | Full read/write/sleep via 7 stdio MCP tools (`eling mcp`) |
+| **Any MCP Client** | `integrations/mcp/generic.json` | Full read/write/review/sleep via 8 stdio MCP tools (`eling mcp`) |
 
 ### 2. Use Directly via CLI
 
@@ -140,6 +140,14 @@ eling space list
 eling trust
 eling conflicts
 
+# Manual curation workflow (list/inspect/approve/edit/reject/resolve)
+eling review list
+eling review inspect <item_id>
+eling review approve <item_id> --item-type standing_rule
+eling review edit <item_id> --content "Always use bun" --verified true
+eling review resolve <winner_id>
+eling review reject <item_id> --purge
+
 # Import an older per-plugin SQLite DB into the centralized ~/.eling/memory.db
 eling migrate-db path/to/legacy/memory.db --rewrite-legacy-scope
 
@@ -149,8 +157,9 @@ eling grep "ECONNREFUSED*"
 # Inspect chronological L0 event ledger
 eling timeline --limit 20
 
-# Run one-shot off-path consolidation manually
+# Run one-shot off-path consolidation manually (with optional semantic dedup / LLM folding)
 eling sleep --json
+eling sleep --semantic-dedup --llm-fold --json
 
 # Clear stored vectors and backfill all records after changing embedding model or dims
 eling sleep --reembed --json
@@ -187,7 +196,8 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 | `memory_forget` | Complete unlearning + lineage repair + `AGENTS.md` sync | `query` (`string`) | `scope_uri`, `space` |
 | `memory_ingest` | Zero-LLM verbatim append to L0 event ledger from any MCP client | `text` (`string`) | `scope_uri`, `space`, `author` / `author_id`, `role`, `session_id`, `occurred_at`, `verified` (`bool`) |
 | `memory_remember` | Store active user-confirmed `standing_rule`, `preference`, or `semantic_fact` + `AGENTS.md` sync | `content` (`string`) | `item_type`, `scope_uri`, `space`, `author_id`, `session_id` |
-| `memory_sleep` | Run lease-guarded one-shot sleep consolidation and vector backfill | *(none)* | `scope_uri`, `space`, `batch_limit` (`1..500`), `reembed` (`bool`) |
+| `memory_sleep` | Run lease-guarded one-shot sleep consolidation and vector backfill | *(none)* | `scope_uri`, `space`, `batch_limit` (`1..500`), `reembed` (`bool`), `semantic_dedup` (`bool`), `llm_fold` (`bool`) |
+| `memory_review` | Manual curation: list/inspect unverified & contested items, approve, edit, reject/purge, resolve conflicts | *(none)* | `action` (`list`/`inspect`/`approve`/`edit`/`reject`/`resolve`), `item_id`, `winner_id`, `loser_ids`, `content`, `item_type`, `status`, `verified`, `purge`, `scope_uri`, `space`, `read_scopes`, `author_id`, `limit` |
 
 ### Rendered Context Block Contract
 
@@ -228,6 +238,15 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 | `ELING_LLM_URL` | Provider default | Optional base URL override for sleep LLM API |
 | `ELING_LLM_API_KEY` | Falls back to `GEMINI_API_KEY` / `OPENAI_API_KEY` | API key for sleep LLM consolidation |
 | `ELING_LLM_TIMEOUT_MS` | `20000` | Request timeout budget (ms) for sleep consolidation calls |
+| `ELING_DECISION_PROVIDER` | `heuristic` | System One Decisions API provider: `heuristic` (zero-API), `gemini`, `jev`, or `http` |
+| `ELING_DECISION_MODEL` | `gemini-decision-1` / `jev-latest` / `default` | Model identifier for Decisions API requests |
+| `ELING_DECISION_URL` | Provider default | Base URL or generic endpoint for Decisions API |
+| `ELING_DECISION_API_KEY` | Falls back to `GEMINI_API_KEY` / `JEV_API_KEY` | API key for `gemini`, `jev`, or optional Bearer auth for `http` |
+| `ELING_DECISION_TIMEOUT_MS` | `5000` | Request timeout budget (ms) for Decisions API calls (fail-open to `heuristic`) |
+| `ELING_DECISION_PREINVOCATION_FILTER` | `false` | Opt-in `PreInvocation` recall candidate filter/reranker via Decisions API |
+| `ELING_SLEEP_SEMANTIC_DEDUP` | `false` | Opt-in semantic deduplication across embedded active items during sleep |
+| `ELING_SLEEP_SEMANTIC_DEDUP_THRESHOLD` | `0.88` | Cosine similarity threshold for semantic item deduplication |
+| `ELING_SLEEP_LLM_FOLD` | `false` | Opt-in LLM-assisted summarization when folding episodic note clusters |
 | `ELING_SLEEP_WATERMARK_TOKENS` | `15000` | Unconsolidated token threshold that triggers detached sleep on `Stop` |
 
 ---

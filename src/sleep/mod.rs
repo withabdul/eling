@@ -21,12 +21,17 @@ use crate::core::governance::{
     CrtDecision, IncomingClaim,
 };
 use crate::core::similarity::find_supersede_candidate_item;
+use crate::http::decision::{
+    assess_conflict, assess_event_for_sleep, parse_env_bool, ConflictAction, DecisionClient,
+    HeuristicDecisionClient, SleepEventAssessment,
+};
 use crate::http::embedder::{format_embedding_gemma_titled_document, Embedder};
 use crate::http::llm::LlmConsolidationClient;
 use crate::store::{ChunkVectorEntry, MemoryStore};
 
 pub use curation::{
-    apply_decay, cluster_and_prune_tool_failures, fold_episodic_notes, prune_noisy_episodic_notes,
+    apply_decay, cluster_and_prune_tool_failures, fold_episodic_notes,
+    fold_episodic_notes_with_options, prune_noisy_episodic_notes, semantic_dedup_items,
 };
 pub use heuristic::{
     anchor_relative_dates, is_routine_tool_receipt, is_salient_episodic_note,
@@ -36,6 +41,7 @@ pub use heuristic::{
 const SLEEP_LEASE_KEY: &str = "sleep_consolidator";
 const DEFAULT_EMBED_REQUEST_BATCH_SIZE: usize = 8;
 const MAX_CONSECUTIVE_EMBED_BATCH_FAILURES: usize = 2;
+static DEFAULT_DECISION_CLIENT: HeuristicDecisionClient = HeuristicDecisionClient;
 
 #[derive(Debug, Clone)]
 pub struct ConsolidatorConfig {
@@ -47,12 +53,21 @@ pub struct ConsolidatorConfig {
     pub decay_factor: f64,
     pub archive_confidence_threshold: f64,
     pub reembed: bool,
+    pub semantic_dedup: bool,
+    pub semantic_dedup_threshold: f64,
+    pub llm_fold: bool,
     pub rules_md_path: Option<PathBuf>,
     pub default_scope: ScopeUri,
 }
 
 impl ConsolidatorConfig {
     pub fn new(default_scope: ScopeUri, rules_md_path: Option<PathBuf>) -> Self {
+        let semantic_dedup = parse_env_bool("ELING_SLEEP_SEMANTIC_DEDUP");
+        let semantic_dedup_threshold = std::env::var("ELING_SLEEP_SEMANTIC_DEDUP_THRESHOLD")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.88);
+        let llm_fold = parse_env_bool("ELING_SLEEP_LLM_FOLD");
         Self {
             batch_limit: 100,
             embed_batch_limit: 128,
@@ -62,6 +77,9 @@ impl ConsolidatorConfig {
             decay_factor: 0.85,
             archive_confidence_threshold: 0.35,
             reembed: false,
+            semantic_dedup,
+            semantic_dedup_threshold,
+            llm_fold,
             rules_md_path,
             default_scope,
         }
@@ -86,6 +104,8 @@ pub struct SleepReport {
     #[serde(default)]
     pub noisy_items_pruned: usize,
     pub items_folded: usize,
+    #[serde(default)]
+    pub items_deduped: usize,
     pub items_decayed: usize,
     #[serde(default)]
     pub vectors_cleared: usize,
@@ -97,6 +117,7 @@ pub struct SleepConsolidator<'a> {
     store: &'a MemoryStore,
     llm: &'a dyn LlmConsolidationClient,
     embedder: &'a dyn Embedder,
+    decision: &'a dyn DecisionClient,
     config: ConsolidatorConfig,
 }
 
@@ -111,8 +132,14 @@ impl<'a> SleepConsolidator<'a> {
             store,
             llm,
             embedder,
+            decision: &DEFAULT_DECISION_CLIENT,
             config,
         }
+    }
+
+    pub fn with_decision_client(mut self, decision: &'a dyn DecisionClient) -> Self {
+        self.decision = decision;
+        self
     }
 
     pub fn run_once<F>(&self, owner_pid: u32, is_pid_alive: F) -> Result<SleepReport>
@@ -151,23 +178,65 @@ impl<'a> SleepConsolidator<'a> {
         if !events.is_empty() {
             let event_map: HashMap<String, &MemoryEvent> =
                 events.iter().map(|e| (e.id.clone(), e)).collect();
-            let admitted: Vec<MemoryEvent> = events
-                .iter()
-                .filter(|e| {
-                    e.actor_role != ActorRole::ToolError
-                        && e.author_id != "tool_error"
-                        && passes_admission_gate(&e.content_raw)
-                })
-                .cloned()
-                .collect();
+            let mut admitted: Vec<MemoryEvent> = Vec::new();
+            let mut decision_assessments: HashMap<String, SleepEventAssessment> = HashMap::new();
+            for event in &events {
+                if event.actor_role == ActorRole::ToolError
+                    || event.author_id == "tool_error"
+                    || is_routine_tool_receipt(&event.content_raw)
+                {
+                    continue;
+                }
+                if self.decision.is_heuristic() {
+                    if passes_admission_gate(&event.content_raw) {
+                        admitted.push(event.clone());
+                    }
+                    continue;
+                }
+                let assessment = assess_event_for_sleep(self.decision, event);
+                if assessment.is_poisoning {
+                    let domain = trust_domain_key(&event.scope_uri, ItemType::EpisodicNote);
+                    let _ = self
+                        .store
+                        .record_trust_outcome(&event.author_id, &domain, false);
+                    report.poisoned_items_quarantined += 1;
+                    continue;
+                }
+                if assessment.admit {
+                    decision_assessments.insert(event.id.clone(), assessment);
+                    admitted.push(event.clone());
+                }
+            }
 
-            let extracted = if admitted.is_empty() {
+            let mut extracted = if admitted.is_empty() {
                 Vec::new()
             } else {
                 self.llm.extract_items(&admitted)?
             };
+            if !decision_assessments.is_empty() {
+                let covered_ids: std::collections::HashSet<String> = extracted
+                    .iter()
+                    .flat_map(|c| c.source_event_ids.iter().cloned())
+                    .collect();
+                for event in &admitted {
+                    if covered_ids.contains(&event.id) {
+                        continue;
+                    }
+                    if let Some(assessment) = decision_assessments.get(&event.id) {
+                        if assessment.used_remote {
+                            if let Some(item_type) = assessment.item_type {
+                                extracted.push(heuristic::build_candidate_from_assessment(
+                                    event,
+                                    item_type,
+                                    assessment.confidence,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
 
-            for candidate in extracted {
+            for mut candidate in extracted {
                 let primary_event = candidate
                     .source_event_ids
                     .iter()
@@ -181,6 +250,26 @@ impl<'a> SleepConsolidator<'a> {
                     .map(|e| e.author_id.clone())
                     .unwrap_or_else(|| "me".to_string());
                 let verification = resolve_verification(&candidate.source_event_ids, &event_map);
+                if let Some(assessment) =
+                    primary_event.and_then(|e| decision_assessments.get(&e.id))
+                {
+                    if assessment.used_remote {
+                        if let Some(decided_type) = assessment.item_type {
+                            candidate.item_type = decided_type;
+                            if matches!(
+                                decided_type,
+                                ItemType::StandingRule
+                                    | ItemType::Preference
+                                    | ItemType::SemanticFact
+                            ) && candidate.supersedes_hint.is_none()
+                            {
+                                candidate.supersedes_hint = Some(candidate.content.clone());
+                            }
+                        }
+                        candidate.confidence =
+                            ((candidate.confidence + assessment.confidence) * 0.5).clamp(0.0, 1.0);
+                    }
+                }
                 let item_type = if requires_shared_verification(&scope_uri, candidate.item_type)
                     && !verification.is_verified()
                 {
@@ -215,12 +304,13 @@ impl<'a> SleepConsolidator<'a> {
 
                 let domain = trust_domain_key(&scope_uri, item_type);
                 let incoming_trust = self.store.get_effective_trust(&author_id, &domain)?;
+                let mut poisoned_conflict = false;
                 let crt_decision = match existing_overlap {
                     Some(ref existing_item) => {
                         let existing_trust = self
                             .store
                             .get_effective_trust(&existing_item.author_id, &domain)?;
-                        resolve_crt_conflict(
+                        let base_crt = resolve_crt_conflict(
                             existing_item,
                             &IncomingClaim {
                                 author_id: &author_id,
@@ -230,10 +320,38 @@ impl<'a> SleepConsolidator<'a> {
                             existing_trust,
                             incoming_trust,
                             Utc::now(),
-                        )
+                        );
+                        if self.decision.is_heuristic() {
+                            base_crt
+                        } else {
+                            let assessed = assess_conflict(
+                                self.decision,
+                                existing_item,
+                                &candidate.content,
+                                &author_id,
+                                verification,
+                            );
+                            if assessed.is_poisoning {
+                                poisoned_conflict = true;
+                                base_crt
+                            } else {
+                                merge_conflict_decision(
+                                    base_crt,
+                                    assessed.action,
+                                    existing_item,
+                                    &author_id,
+                                    verification,
+                                )
+                            }
+                        }
                     }
                     None => CrtDecision::InsertFresh,
                 };
+                if poisoned_conflict {
+                    let _ = self.store.record_trust_outcome(&author_id, &domain, false);
+                    report.poisoned_items_quarantined += 1;
+                    continue;
+                }
 
                 let (supersedes_id, contested_with_id) = match crt_decision {
                     CrtDecision::KeepExisting { .. } => {
@@ -314,7 +432,12 @@ impl<'a> SleepConsolidator<'a> {
         report.failed_events_pruned = failed_events_pruned;
 
         report.noisy_items_pruned = prune_noisy_episodic_notes(self.store)?;
-        report.items_folded = fold_episodic_notes(self.store)?;
+        report.items_folded = fold_episodic_notes_with_options(
+            self.store,
+            self.config.llm_fold.then_some(self.llm),
+            self.config.semantic_dedup,
+            0.82,
+        )?;
         report.items_decayed = apply_decay(
             self.store,
             self.config.decay_after_days,
@@ -442,12 +565,93 @@ impl<'a> SleepConsolidator<'a> {
             }
         }
 
+        if self.config.semantic_dedup {
+            report.items_deduped =
+                semantic_dedup_items(self.store, self.config.semantic_dedup_threshold)?;
+        }
+
         if let Some(ref rules_path) = self.config.rules_md_path {
             sync_standing_rules_file(self.store, None, rules_path)?;
             report.rules_synced = true;
         }
 
         Ok(report)
+    }
+}
+
+fn merge_conflict_decision(
+    base_crt: CrtDecision,
+    action: ConflictAction,
+    existing: &crate::core::domain::MemoryItem,
+    incoming_author: &str,
+    incoming_verification: VerificationStatus,
+) -> CrtDecision {
+    match action {
+        ConflictAction::DeferToCrt => base_crt,
+        ConflictAction::Unrelated => CrtDecision::InsertFresh,
+        ConflictAction::KeepExisting => match base_crt {
+            CrtDecision::SupersedeExisting {
+                existing_id,
+                new_score,
+                existing_score,
+            }
+            | CrtDecision::MarkContested {
+                existing_id,
+                new_score,
+                existing_score,
+            }
+            | CrtDecision::KeepExisting {
+                existing_id,
+                new_score,
+                existing_score,
+            } => {
+                let same_author_confirmed =
+                    existing.author_id.eq_ignore_ascii_case(incoming_author)
+                        && incoming_verification == VerificationStatus::UserConfirmed;
+                if same_author_confirmed {
+                    CrtDecision::SupersedeExisting {
+                        existing_id,
+                        new_score,
+                        existing_score,
+                    }
+                } else {
+                    CrtDecision::KeepExisting {
+                        existing_id,
+                        new_score,
+                        existing_score,
+                    }
+                }
+            }
+            CrtDecision::InsertFresh => CrtDecision::InsertFresh,
+        },
+        ConflictAction::Supersede => match base_crt {
+            CrtDecision::MarkContested {
+                existing_id,
+                new_score,
+                existing_score,
+            } => CrtDecision::SupersedeExisting {
+                existing_id,
+                new_score,
+                existing_score,
+            },
+            other => other,
+        },
+        ConflictAction::Contested => match base_crt {
+            CrtDecision::SupersedeExisting {
+                existing_id,
+                new_score,
+                existing_score,
+            } if !existing.author_id.eq_ignore_ascii_case(incoming_author)
+                && !incoming_verification.is_verified() =>
+            {
+                CrtDecision::MarkContested {
+                    existing_id,
+                    new_score,
+                    existing_score,
+                }
+            }
+            other => other,
+        },
     }
 }
 
