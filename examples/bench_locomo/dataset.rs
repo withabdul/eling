@@ -241,7 +241,9 @@ pub(crate) fn resolve_evidence_sessions(
 }
 
 fn parse_dia_id_session_fallback(dia_id: &str) -> Option<String> {
-    let rest = dia_id.strip_prefix('D').or_else(|| dia_id.strip_prefix('d'))?;
+    let rest = dia_id
+        .strip_prefix('D')
+        .or_else(|| dia_id.strip_prefix('d'))?;
     let (session_part, _) = rest.split_once(':')?;
     if session_part.is_empty() || !session_part.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -281,20 +283,21 @@ pub(crate) fn parse_locomo_date(raw: &str) -> Option<String> {
             m,
             tokens[2].parse::<u32>().ok()?,
         )
-    } else if let Some(m) = parse_month_name(&tokens[0]) {
+    } else {
+        let m = parse_month_name(&tokens[0])?;
         (
             tokens[1].parse::<u32>().ok()?,
             m,
             tokens[2].parse::<u32>().ok()?,
         )
-    } else {
-        return None;
     };
 
     if !(1..=31).contains(&day) || !(1900..=2100).contains(&year) {
         return None;
     }
-    Some(format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:00Z"))
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:00Z"
+    ))
 }
 
 fn parse_time_12h(raw: &str) -> Option<(u32, u32)> {

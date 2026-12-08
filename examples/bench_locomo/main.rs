@@ -37,7 +37,10 @@ use metrics::{
 };
 
 #[derive(Debug, Parser)]
-#[command(name = "bench_locomo", about = "LoCoMo session-level retrieval benchmark")]
+#[command(
+    name = "bench_locomo",
+    about = "LoCoMo session-level retrieval benchmark"
+)]
 pub(crate) struct Args {
     #[arg(long)]
     pub(crate) dataset: PathBuf,

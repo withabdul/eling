@@ -237,7 +237,10 @@ pub(crate) fn render_markdown_summary(summary: &LocomoSummary) -> String {
         &mut out,
         "| Category | n | R@5 (cov@5) | R@10 (cov@10) | any@5 | any@10 | NDCG@5 | all@5 | all@10 | misses@50 |"
     );
-    let _ = writeln!(&mut out, "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    let _ = writeln!(
+        &mut out,
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    );
 
     let ordered = ["single-hop", "multi-hop", "temporal", "open-domain"];
     for cat in ordered {
