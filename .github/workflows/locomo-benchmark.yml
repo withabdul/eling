@@ -1,0 +1,427 @@
+name: Benchmark (LoCoMo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Retrieval mode to evaluate
+        type: choice
+        default: both
+        options:
+          - both
+          - hybrid
+          - fts-only
+      hf_model:
+        description: HuggingFace GGUF model spec for llama-server (270M text via --no-mmproj)
+        type: string
+        default: unsloth/embeddinggemma-2-GGUF:UD-Q4_K_XL
+      embed_dims:
+        description: Optional Matryoshka dimension truncation (empty = 768)
+        type: string
+        default: ""
+      run_sleep:
+        description: Run heuristic SleepConsolidator before retrieval
+        type: boolean
+        default: false
+      disable_facets:
+        description: Disable query facet decomposition (ablation study)
+        type: boolean
+        default: false
+      save_to_docs:
+        description: Commit benchmark results and receipts to docs/benchmarks/locomo/
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Build LoCoMo Runner & Resolve Assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      llama_tag: ${{ steps.llama-release.outputs.tag }}
+      llama_url: ${{ steps.llama-release.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve latest llama.cpp Linux x64 release
+        id: llama-release
+        if: inputs.mode == 'hybrid' || inputs.mode == 'both'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          RELEASES_JSON=$(curl -fsSL \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10")
+          MATCH=$(echo "$RELEASES_JSON" | jq -r '
+            [.[] | . as $r | .assets[]? | select(.name | test("^llama-.*-bin-ubuntu-x64\\.tar\\.gz$")) | {tag: $r.tag_name, url: .browser_download_url}] | first // empty
+          ')
+          TAG=$(echo "$MATCH" | jq -r '.tag // empty')
+          URL=$(echo "$MATCH" | jq -r '.url // empty')
+          if [ -z "$TAG" ] || [ -z "$URL" ]; then
+            echo "Failed to resolve llama.cpp ubuntu-x64 release asset"
+            exit 1
+          fi
+          echo "Resolved llama.cpp $TAG ($URL)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: benchmark-locomo-release
+
+      - name: Run bench_locomo unit tests
+        run: cargo test --example bench_locomo
+
+      - name: Build benchmark runner
+        run: cargo build --release --example bench_locomo
+
+      - name: Upload benchmark runner binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: locomo-binary-${{ github.run_id }}
+          path: target/release/examples/bench_locomo
+          retention-days: 1
+
+  fts-only:
+    name: LoCoMo FTS5-Only Retrieval (10 convs)
+    needs: prepare
+    if: inputs.mode == 'fts-only' || inputs.mode == 'both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download benchmark runner binary
+        uses: actions/download-artifact@v4
+        with:
+          name: locomo-binary-${{ github.run_id }}
+          path: bin
+
+      - name: Cache LoCoMo dataset
+        uses: actions/cache@v4
+        with:
+          path: .bench-cache/datasets
+          key: locomo10-v1
+
+      - name: Download LoCoMo dataset if missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .bench-cache/datasets bench-results
+          DATASET=".bench-cache/datasets/locomo10.json"
+          if [ ! -s "$DATASET" ]; then
+            curl -fsSL --retry 3 --retry-delay 5 \
+              "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json" \
+              -o "$DATASET.tmp"
+            jq -e 'type == "array" and length == 10' "$DATASET.tmp" >/dev/null
+            mv "$DATASET.tmp" "$DATASET"
+          fi
+
+      - name: Run FTS5-only retrieval
+        shell: bash
+        env:
+          BENCH_SLEEP: ${{ inputs.run_sleep }}
+          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
+        run: |
+          set -euo pipefail
+          chmod +x bin/bench_locomo
+          EXTRA_ARGS=()
+          if [ "$BENCH_SLEEP" = "true" ]; then
+            EXTRA_ARGS+=(--sleep)
+          fi
+          if [ "$BENCH_DISABLE_FACETS" = "true" ]; then
+            EXTRA_ARGS+=(--no-facets)
+          fi
+          ./bin/bench_locomo \
+            --dataset .bench-cache/datasets/locomo10.json \
+            --embed-provider none \
+            --receipts-out bench-results/fts-only-receipts.jsonl \
+            --summary-json bench-results/fts-only-summary.json \
+            --summary-md bench-results/fts-only-summary.md \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload FTS5-only results
+        uses: actions/upload-artifact@v4
+        with:
+          name: locomo-fts-only-results-${{ github.run_id }}
+          path: bench-results/
+          retention-days: 1
+
+  hybrid:
+    name: LoCoMo Hybrid EmbeddingGemma-2 Retrieval (10 convs)
+    needs: prepare
+    if: inputs.mode == 'hybrid' || inputs.mode == 'both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Download benchmark runner binary
+        uses: actions/download-artifact@v4
+        with:
+          name: locomo-binary-${{ github.run_id }}
+          path: bin
+
+      - name: Cache LoCoMo dataset
+        uses: actions/cache@v4
+        with:
+          path: .bench-cache/datasets
+          key: locomo10-v1
+
+      - name: Download LoCoMo dataset if missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .bench-cache/datasets bench-results
+          DATASET=".bench-cache/datasets/locomo10.json"
+          if [ ! -s "$DATASET" ]; then
+            curl -fsSL --retry 3 --retry-delay 5 \
+              "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json" \
+              -o "$DATASET.tmp"
+            jq -e 'type == "array" and length == 10' "$DATASET.tmp" >/dev/null
+            mv "$DATASET.tmp" "$DATASET"
+          fi
+
+      - name: Cache llama.cpp binaries
+        uses: actions/cache@v4
+        with:
+          path: .bench-cache/llama-cpp
+          key: llama-cpp-ubuntu-x64-${{ needs.prepare.outputs.llama_tag }}
+
+      - name: Install llama.cpp if missing
+        shell: bash
+        env:
+          LLAMA_URL: ${{ needs.prepare.outputs.llama_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p .bench-cache/llama-cpp
+          if [ -z "$(find .bench-cache/llama-cpp -name llama-server -type f | head -n 1)" ]; then
+            curl -fsSL --retry 3 --retry-delay 5 "$LLAMA_URL" -o /tmp/llama-cpp.tar.gz
+            tar -xzf /tmp/llama-cpp.tar.gz -C .bench-cache/llama-cpp
+            rm -f /tmp/llama-cpp.tar.gz
+          fi
+
+      - name: Cache EmbeddingGemma-2 GGUF model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/llama.cpp
+          key: llama-hf-${{ inputs.hf_model }}
+
+      - name: Cache computed chunk embeddings
+        uses: actions/cache@v4
+        with:
+          path: .bench-cache/embed-cache
+          key: locomo-embed-cache-v3c-${{ inputs.hf_model }}-${{ inputs.embed_dims || 'full' }}
+          restore-keys: |
+            locomo-embed-cache-v3c-${{ inputs.hf_model }}-
+
+      - name: Run Hybrid EmbeddingGemma-2 retrieval
+        shell: bash
+        env:
+          BENCH_HF_MODEL: ${{ inputs.hf_model }}
+          BENCH_EMBED_DIMS: ${{ inputs.embed_dims }}
+          BENCH_SLEEP: ${{ inputs.run_sleep }}
+          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
+        run: |
+          set -euo pipefail
+          chmod +x bin/bench_locomo
+          mkdir -p .bench-cache/embed-cache bench-results
+          LLAMA_SERVER=$(find .bench-cache/llama-cpp -name llama-server -type f | head -n 1)
+          if [ -z "$LLAMA_SERVER" ]; then
+            echo "llama-server binary not found"
+            exit 1
+          fi
+          LLAMA_DIR=$(dirname "$LLAMA_SERVER")
+          export LD_LIBRARY_PATH="$LLAMA_DIR:${LD_LIBRARY_PATH:-}"
+
+          "$LLAMA_SERVER" \
+            -hf "$BENCH_HF_MODEL" \
+            --no-mmproj \
+            --embeddings \
+            --host 127.0.0.1 \
+            --port 8080 \
+            -c 8192 \
+            -b 8192 \
+            -ub 8192 \
+            -np 4 \
+            -fa on \
+            -t "$(nproc)" \
+            > bench-results/llama-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          READY=0
+          for i in $(seq 1 300); do
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+              echo "llama-server exited unexpectedly:"
+              tail -n 80 bench-results/llama-server.log || true
+              exit 1
+            fi
+            if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "Timed out waiting for llama-server /health:"
+            tail -n 80 bench-results/llama-server.log || true
+            exit 1
+          fi
+
+          EXTRA_ARGS=()
+          if [ -n "$BENCH_EMBED_DIMS" ]; then
+            EXTRA_ARGS+=(--embed-dims "$BENCH_EMBED_DIMS")
+          fi
+          if [ "$BENCH_SLEEP" = "true" ]; then
+            EXTRA_ARGS+=(--sleep)
+          fi
+          if [ "$BENCH_DISABLE_FACETS" = "true" ]; then
+            EXTRA_ARGS+=(--no-facets)
+          fi
+
+          ./bin/bench_locomo \
+            --dataset .bench-cache/datasets/locomo10.json \
+            --embed-provider openai-compatible \
+            --embed-url http://127.0.0.1:8080/v1 \
+            --embed-model embeddinggemma-2 \
+            --embed-cache .bench-cache/embed-cache/embeddings.sqlite \
+            --receipts-out bench-results/hybrid-receipts.jsonl \
+            --summary-json bench-results/hybrid-summary.json \
+            --summary-md bench-results/hybrid-summary.md \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload hybrid results
+        uses: actions/upload-artifact@v4
+        with:
+          name: locomo-hybrid-results-${{ github.run_id }}
+          path: bench-results/
+          retention-days: 1
+
+  report:
+    name: Publish LoCoMo Results
+    needs: [prepare, fts-only, hybrid]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify required benchmark jobs succeeded
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          FTS_RES: ${{ needs.fts-only.result }}
+          HYBRID_RES: ${{ needs.hybrid.result }}
+        run: |
+          set -euo pipefail
+          if { [ "$MODE" = "fts-only" ] || [ "$MODE" = "both" ]; } && [ "$FTS_RES" != "success" ]; then
+            echo "fts-only job did not succeed (result=$FTS_RES)"
+            exit 1
+          fi
+          if { [ "$MODE" = "hybrid" ] || [ "$MODE" = "both" ]; } && [ "$HYBRID_RES" != "success" ]; then
+            echo "hybrid job did not succeed (result=$HYBRID_RES)"
+            exit 1
+          fi
+
+      - name: Download FTS5-only results
+        if: inputs.mode == 'fts-only' || inputs.mode == 'both'
+        uses: actions/download-artifact@v4
+        with:
+          name: locomo-fts-only-results-${{ github.run_id }}
+          path: bench-results
+
+      - name: Download hybrid results
+        if: inputs.mode == 'hybrid' || inputs.mode == 'both'
+        uses: actions/download-artifact@v4
+        with:
+          name: locomo-hybrid-results-${{ github.run_id }}
+          path: bench-results
+
+      - name: Build combined report and GitHub Step Summary
+        shell: bash
+        env:
+          BENCH_MODE: ${{ inputs.mode }}
+          BENCH_HF_MODEL: ${{ inputs.hf_model }}
+          BENCH_EMBED_DIMS: ${{ inputs.embed_dims }}
+          BENCH_SLEEP: ${{ inputs.run_sleep }}
+          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
+        run: |
+          set -euo pipefail
+          mkdir -p bench-results
+          REPORT="bench-results/RESULTS.md"
+          {
+            echo "# LoCoMo Retrieval Benchmark Results (Blind Held-Out)"
+            echo ""
+            echo "- **Date (UTC)**: \`$(date -u +"%Y-%m-%dT%H:%M:%SZ")\`"
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
+            echo "- **Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "- **Inputs**: \`mode=${BENCH_MODE}\`, \`hf_model=${BENCH_HF_MODEL}\`, \`embed_dims=${BENCH_EMBED_DIMS:-full}\`, \`run_sleep=${BENCH_SLEEP}\`, \`disable_facets=${BENCH_DISABLE_FACETS}\`"
+            echo ""
+          } > "$REPORT"
+
+          if [ -f bench-results/fts-only-summary.json ] && [ -f bench-results/hybrid-summary.json ]; then
+            {
+              echo "## Ablation: FTS5-only vs Hybrid (Cat 1-4, EmbeddingGemma-2 270M Text)"
+              echo ""
+              echo "| Config | n | R@5 (cov@5) | R@10 (cov@10) | any@5 | any@10 | NDCG@5 | all@5 | all@10 | misses@50 |"
+              echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+              jq -r '"| FTS5-only | \(.cat1_to_4.count) | \(.cat1_to_4.coverage_5 * 1000 | round / 1000) | \(.cat1_to_4.coverage_10 * 1000 | round / 1000) | \(.cat1_to_4.recall_any_5 * 1000 | round / 1000) | \(.cat1_to_4.recall_any_10 * 1000 | round / 1000) | \(.cat1_to_4.ndcg_5 * 1000 | round / 1000) | \(.cat1_to_4.strict_all_5 * 1000 | round / 1000) | \(.cat1_to_4.strict_all_10 * 1000 | round / 1000) | \(.cat1_to_4.misses_at_50) |"' bench-results/fts-only-summary.json
+              jq -r '"| Hybrid (`\(.embed_model)`) | \(.cat1_to_4.count) | \(.cat1_to_4.coverage_5 * 1000 | round / 1000) | \(.cat1_to_4.coverage_10 * 1000 | round / 1000) | \(.cat1_to_4.recall_any_5 * 1000 | round / 1000) | \(.cat1_to_4.recall_any_10 * 1000 | round / 1000) | \(.cat1_to_4.ndcg_5 * 1000 | round / 1000) | \(.cat1_to_4.strict_all_5 * 1000 | round / 1000) | \(.cat1_to_4.strict_all_10 * 1000 | round / 1000) | \(.cat1_to_4.misses_at_50) |"' bench-results/hybrid-summary.json
+              echo ""
+            } >> "$REPORT"
+          fi
+          if [ -f bench-results/fts-only-summary.md ]; then
+            cat bench-results/fts-only-summary.md >> "$REPORT"
+            echo "" >> "$REPORT"
+          fi
+          if [ -f bench-results/hybrid-summary.md ]; then
+            cat bench-results/hybrid-summary.md >> "$REPORT"
+            echo "" >> "$REPORT"
+          fi
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit benchmark results to docs/benchmarks/locomo
+        if: inputs.save_to_docs
+        shell: bash
+        env:
+          BENCH_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          DEST="docs/benchmarks/locomo"
+          mkdir -p "$DEST/receipts"
+          cp bench-results/RESULTS.md "$DEST/RESULTS.md"
+          for f in fts-only-summary.json hybrid-summary.json fts-only-receipts.jsonl hybrid-receipts.jsonl; do
+            if [ -f "bench-results/$f" ]; then
+              cp "bench-results/$f" "$DEST/receipts/$f"
+            fi
+          done
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$DEST"
+          if git diff --cached --quiet; then
+            echo "No changes to commit in $DEST"
+            exit 0
+          fi
+          git commit -m "docs(bench): update LoCoMo retrieval results (${BENCH_MODE}) [skip ci]"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+
+      - name: Upload benchmark receipts and summaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: locomo-${{ inputs.mode }}-${{ inputs.disable_facets && 'no-facets-' || '' }}${{ github.run_id }}
+          path: bench-results/
+          retention-days: 30
+          if-no-files-found: warn
