@@ -285,8 +285,12 @@ write_posix_block() {
   mkdir -p "$(dirname "$file")"
   touch "$file"
   strip_managed_block "$file"
+  need_newline=0
+  if [ -s "$file" ]; then
+    need_newline=1
+  fi
   {
-    if [ -s "$file" ]; then
+    if [ "$need_newline" -eq 1 ]; then
       printf '\n'
     fi
     printf '%s\n' "$MANAGED_START"
@@ -309,8 +313,12 @@ write_fish_block() {
   mkdir -p "$(dirname "$file")"
   touch "$file"
   strip_managed_block "$file"
+  need_newline=0
+  if [ -s "$file" ]; then
+    need_newline=1
+  fi
   {
-    if [ -s "$file" ]; then
+    if [ "$need_newline" -eq 1 ]; then
       printf '\n'
     fi
     printf '%s\n' "$MANAGED_START"
@@ -591,7 +599,7 @@ prompt_optional_features() {
 
 run_uninstall() {
   log "Uninstalling eling from ${INSTALL_DIR}..."
-  rm -rf "${INSTALL_DIR}/bin" "${INSTALL_DIR}/integrations"
+  rm -rf "${INSTALL_DIR:?}/bin" "${INSTALL_DIR:?}/integrations"
   rm -f "${INSTALL_DIR}/README.md" "${INSTALL_DIR}/LICENSE"
   remove_shell_profiles
   log "Removed eling binaries and integrations."

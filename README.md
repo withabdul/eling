@@ -3,11 +3,13 @@
 [![CI](https://github.com/withabdul/eling/actions/workflows/ci.yml/badge.svg)](https://github.com/withabdul/eling/actions/workflows/ci.yml)
 [![LongMemEval CI](https://github.com/withabdul/eling/actions/workflows/benchmark.yml/badge.svg)](https://github.com/withabdul/eling/actions/workflows/benchmark.yml)
 [![LongMemEval E2E CI](https://github.com/withabdul/eling/actions/workflows/e2e-benchmark.yml/badge.svg)](https://github.com/withabdul/eling/actions/workflows/e2e-benchmark.yml)
+[![LoCoMo CI](https://github.com/withabdul/eling/actions/workflows/locomo-benchmark.yml/badge.svg)](https://github.com/withabdul/eling/actions/workflows/locomo-benchmark.yml)
 [![Release](https://img.shields.io/github/v/release/withabdul/eling?label=release)](https://github.com/withabdul/eling/releases)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg?logo=rust)](https://www.rust-lang.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![LongMemEval-S R@5](https://img.shields.io/badge/LongMemEval--S%20R%405-99.6%25%20%280--LLM%29-brightgreen)](docs/benchmarks/longmemeval/RESULTS.md)
 [![LongMemEval-S E2E QA](https://img.shields.io/badge/LongMemEval--S%20E2E%20QA-92.2%25-brightgreen)](docs/benchmarks/longmemeval/E2E_RESULTS.md)
+[![LoCoMo R@10](https://img.shields.io/badge/LoCoMo%20Blind%20R%4010-97.7%25%20%280--LLM%29-brightgreen)](docs/benchmarks/locomo/RESULTS.md)
 
 > **Local-first, high-recall long-term memory engine for AI coding agents (Antigravity, Codex CLI, Cursor, OpenCode, and any MCP client) — built in Rust as a single SQLite-backed binary.**
 
@@ -75,15 +77,27 @@ flowchart TD
 
 | System & Mode | Eval Scope | `recall_any@5` (`R@5`) | `recall_any@10` (`R@10`) | `strict_all@5` | `strict_all@10` | `NDCG@10` | LLM Required | Source |
 |---|---|---:|---:|---:|---:|---:|---|---|
-| **eling — Hybrid (`embeddinggemma-2`)** | Full 500 | **99.6%** | **99.8%** | **94.6%** | **98.4%** | **0.966** | **None (`$0`)** | [RESULTS.md](docs/benchmarks/longmemeval/RESULTS.md) |
-| **eling — FTS-Only (Zero-Embedding)** | Full 500 | **98.0%** | **98.8%** | **85.2%** | **91.6%** | **0.918** | **None (`$0`)** | [fts-only-summary.json](docs/benchmarks/longmemeval/receipts/fts-only-summary.json) |
+| **eling — Hybrid (`embeddinggemma-2`)** | Full 500 | **99.6%** | **99.8%** | **94.6%** | **98.6%** | **0.966** | **None (`$0`)** | [RESULTS.md](docs/benchmarks/longmemeval/RESULTS.md) |
+| **eling — FTS-Only (Zero-Embedding)** | Full 500 | **98.0%** | **99.0%** | **85.4%** | **91.8%** | **0.927** | **None (`$0`)** | [fts-only-summary.json](docs/benchmarks/longmemeval/receipts/fts-only-summary.json) |
 | **MemPalace — Raw (ChromaDB)** | Full 500 | 96.6% | 98.2% | — | — | 0.889 | None (`$0`) | [MemPalace BENCHMARKS.md](https://github.com/MemPalace/mempalace/blob/main/benchmarks/BENCHMARKS.md) |
 | **MemPalace — Hybrid v4 (clean)** | Held-out 450 | 98.4% | 99.8% | — | — | 0.938 | None (`$0`) | [MemPalace BENCHMARKS.md](https://github.com/MemPalace/mempalace/blob/main/benchmarks/BENCHMARKS.md) |
 | **MemPalace — Hybrid v3 + Rerank** | Full 500 | 99.4% | 99.6% | — | — | 0.975 | Claude Haiku (`~$0.001/q`) | [MemPalace BENCHMARKS.md](https://github.com/MemPalace/mempalace/blob/main/benchmarks/BENCHMARKS.md) |
 
-- `eling` Hybrid (`embeddinggemma-2` GGUF Q4_K_XL, full dims, `sleep=false`) achieves **`0 misses@50`** (`100.0% strict_all@50`), `97.7% coverage@5`, and `99.2% coverage@10` with zero LLM calls at write or query time.
-- `eling` FTS-Only runs all 500 cases in **42.2 s** with zero embeddings, zero GPU, and zero API keys.
+- `eling` Hybrid (`embeddinggemma-2` GGUF Q4_K_XL, full dims, `sleep=false`) achieves **`0 misses@50`** (`100.0% strict_all@50`), `97.7% coverage@5`, `99.3% coverage@10`, and `0.960 NDCG@5` with zero LLM calls at write or query time.
+- `eling` FTS-Only runs all 500 cases in **47.2 s** with zero embeddings, zero GPU, and zero API keys.
 - Per-category breakdown and reproducible JSON/JSONL receipts live in [`docs/benchmarks/longmemeval/RESULTS.md`](docs/benchmarks/longmemeval/RESULTS.md) ([`hybrid-summary.json`](docs/benchmarks/longmemeval/receipts/hybrid-summary.json), [`fts-only-summary.json`](docs/benchmarks/longmemeval/receipts/fts-only-summary.json)).
+
+### LoCoMo (Blind Held-Out Generalization, 1,536 Cat 1–4 Questions)
+
+Evaluated out-of-the-box across all 10 multi-session conversations (`1,986` total QA: `1,536` Cat 1–4 with gold evidence, `446` Cat 5 adversarial, `4` skipped without evidence) with **zero LoCoMo-specific tuning** and zero LLM calls:
+
+| Config | Scope | `cov@5` | `cov@10` | `any@5` | `any@10` | `strict_all@5` | `strict_all@10` | `NDCG@10` | `misses@50` | Source |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **eling — Hybrid (`embeddinggemma-2`)** | Cat 1–4 (`1,536`) | **87.9%** | **94.4%** | **93.4%** | **97.7%** | **82.6%** | **90.5%** | **0.817** | **0** | [RESULTS.md](docs/benchmarks/locomo/RESULTS.md) |
+| **eling — FTS-Only (Zero-Embedding)** | Cat 1–4 (`1,536`) | **87.2%** | **92.1%** | **93.2%** | **96.1%** | **81.5%** | **87.6%** | **0.824** | **1** | [fts-only-summary.json](docs/benchmarks/locomo/receipts/fts-only-summary.json) |
+
+- Per-category Hybrid (`embeddinggemma-2`): `single-hop` **96.2% `any@5` / 99.2% `any@10`**, `temporal` **93.5% `any@5` / 97.5% `any@10`**, `multi-hop` **89.7% `any@5` / 97.2% `any@10`**, `open-domain` **78.3% `any@5` / 85.9% `any@10`**, `adversarial (Cat 5)` **95.7% `any@5` / 98.7% `any@10`**.
+- `eling` FTS-Only evaluates all 10 conversations in **18.7 s** with zero embeddings and zero API calls. Full receipts live in [`docs/benchmarks/locomo/RESULTS.md`](docs/benchmarks/locomo/RESULTS.md) and [`.github/workflows/locomo-benchmark.yml`](.github/workflows/locomo-benchmark.yml).
 
 #### 2. End-to-End QA Accuracy (LLM-as-Judge, Official Provider Reports)
 
