@@ -2,10 +2,12 @@
 
 [![CI](https://github.com/withabdul/eling/actions/workflows/ci.yml/badge.svg)](https://github.com/withabdul/eling/actions/workflows/ci.yml)
 [![LongMemEval CI](https://github.com/withabdul/eling/actions/workflows/benchmark.yml/badge.svg)](https://github.com/withabdul/eling/actions/workflows/benchmark.yml)
+[![LongMemEval E2E CI](https://github.com/withabdul/eling/actions/workflows/e2e-benchmark.yml/badge.svg)](https://github.com/withabdul/eling/actions/workflows/e2e-benchmark.yml)
 [![Release](https://img.shields.io/github/v/release/withabdul/eling?label=release)](https://github.com/withabdul/eling/releases)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg?logo=rust)](https://www.rust-lang.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![LongMemEval-S R@5](https://img.shields.io/badge/LongMemEval--S%20R%405-99.6%25%20%280--LLM%29-brightgreen)](docs/benchmarks/longmemeval/RESULTS.md)
+[![LongMemEval-S E2E QA](https://img.shields.io/badge/LongMemEval--S%20E2E%20QA-92.2%25-brightgreen)](docs/benchmarks/longmemeval/E2E_RESULTS.md)
 
 > **Local-first, high-recall long-term memory engine for AI coding agents (Antigravity, Codex CLI, Cursor, OpenCode, and any MCP client) — built in Rust as a single SQLite-backed binary.**
 
@@ -91,7 +93,11 @@ flowchart TD
 | **Mem0 OSS (Self-Hosted)** | **88.6% – 91.0%** | Qdrant + Qwen 600M embedder | GPT-5 answerer & judge (extraction: Gemma 4 31B / Llama 4 Maverick / GPT-OSS-120B / GPT-5) | Self-hosted OSS pipeline; [mem0ai/memory-benchmarks](https://github.com/mem0ai/memory-benchmarks) |
 | **Supermemory (Public API, Nov 2026)** | **94.0%** (`94.2%` untuned) | 30 hybrid results (~5,012 tokens/query, 488 ms median search) | Claude Sonnet 5.5 answerer, `gpt-4o-2024-08-06` judge | Latest public API run; [supermemory.ai/research/runs/longmemeval](https://supermemory.ai/research/runs/longmemeval/) |
 | **Supermemory (LongMemBench, May 2026)** | **85.2%** (Gemini 3 Pro) / **84.6%** (GPT-5) / **97%** (R@20 agg., GPT-4o) | Recall@20 with aggregation | GPT-4o / GPT-5 / Gemini 3 Pro, `gpt-4o` judge | Earlier evaluation report; [supermemory.ai/research/longmembench](https://supermemory.ai/research/longmembench/) |
-| **eling** | *Pending (Retrieval-only evaluated)* | Local SQLite hybrid (`top_k=5..50`) | Deterministic zero-LLM retrieval only so far | End-to-end LLM-judge harness planned on top of [RESULTS.md](docs/benchmarks/longmemeval/RESULTS.md) |
+| **eling — Hybrid (`qa_top_k=10`, `thinking=medium`)** | **92.2%** (`461/500`) | Top-10 local SQLite hybrid verbatim sessions (~28,114 mean tokens/query, `$0` write/retrieve, `sleep=false`) | `Deepseek V4.1 Flash 1017` (`reasoning_effort=medium`) answerer, `low` judge | Blind E2E replay (`0` parse failures; `94.5%` temporal, `95.8%` updates, `93.3%` abstention); [E2E_RESULTS.md](docs/benchmarks/longmemeval/E2E_RESULTS.md) · [e2e-summary.json](docs/benchmarks/longmemeval/receipts/e2e-summary.json) |
+| **eling — Hybrid (`qa_top_k=10`, `thinking=none`)** | **83.0%** (`415/500`) | Top-10 local SQLite hybrid verbatim sessions (~28,089 mean tokens/query, `$0` write/retrieve, `sleep=false`) | `Deepseek V4.1 Flash 1017` (no reasoning) answerer & judge | Non-thinking reader ablation on identical retrieval ([run 48002291336](https://github.com/withabdul/eling/actions/runs/48002291336)) |
+
+- **`eling` per-category E2E QA (`92.2%`, full 500):** `single-session-assistant` **100.0%**, `knowledge-update` **95.8%**, `single-session-user` **95.3%**, `temporal-reasoning` **94.5%**, `Abstention` **93.3%**, `single-session-preference` **90.0%**, `multi-session` **82.6%**.
+- **Transparency note:** E2E QA scores across providers use different answering models, context budgets, and judges and are not strictly apples-to-apples; `eling` publishes full per-question JSONL receipts ([`e2e-receipts.jsonl`](docs/benchmarks/longmemeval/receipts/e2e-receipts.jsonl)) and its reproducible CI workflow ([`.github/workflows/e2e-benchmark.yml`](.github/workflows/e2e-benchmark.yml)).
 
 ---
 
