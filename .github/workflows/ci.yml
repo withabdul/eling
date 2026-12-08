@@ -82,9 +82,9 @@ jobs:
           cp plugin/rules/AGENTS.md "$WORK/pkg-plugin/eling/rules/AGENTS.md"
           tar -czf "$MOCK_REPO/eling-x86_64-unknown-linux-gnu.tar.gz" -C "$WORK/pkg-plugin" eling
 
-          HOME="$MOCK_HOME" SHELL="/bin/bash" ELING_DOWNLOAD_BASE_URL="file://$MOCK_REPO" \
+          HOME="$MOCK_HOME" XDG_CONFIG_HOME="$MOCK_HOME/.config" SHELL="/bin/bash" ELING_DOWNLOAD_BASE_URL="file://$MOCK_REPO" \
             sh install.sh --harness all --embed llama-server --yes
-          HOME="$MOCK_HOME" SHELL="/bin/bash" ELING_DOWNLOAD_BASE_URL="file://$MOCK_REPO" \
+          HOME="$MOCK_HOME" XDG_CONFIG_HOME="$MOCK_HOME/.config" SHELL="/bin/bash" ELING_DOWNLOAD_BASE_URL="file://$MOCK_REPO" \
             sh install.sh --harness all --embed llama-server --yes
 
           test -x "$MOCK_HOME/.eling/bin/eling"
@@ -96,7 +96,7 @@ jobs:
           test "$(cat "$MOCK_HOME/.gemini/config/plugins/eling/rules/AGENTS.md")" = "custom-rules"
           test "$(grep -c '# >>> eling >>>' "$MOCK_HOME/.bashrc")" -eq 1
 
-          HOME="$MOCK_HOME" SHELL="/bin/bash" sh install.sh --uninstall
+          HOME="$MOCK_HOME" XDG_CONFIG_HOME="$MOCK_HOME/.config" SHELL="/bin/bash" sh install.sh --uninstall
           test ! -d "$MOCK_HOME/.eling/bin"
           test ! -d "$MOCK_HOME/.eling/integrations"
           test "$(cat "$MOCK_HOME/.eling/memory.db")" = "keep-db"
