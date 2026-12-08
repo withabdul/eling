@@ -1,0 +1,554 @@
+name: E2E Benchmark (LongMemEval)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_mode:
+        description: Retrieval source mode for E2E QA evaluation
+        type: choice
+        default: replay
+        options:
+          - replay
+          - inline-fts
+          - inline-hybrid
+      source_receipts:
+        description: Retrieval receipts JSONL path (used when source_mode is replay)
+        type: string
+        default: docs/benchmarks/longmemeval/receipts/hybrid-receipts.jsonl
+      limit:
+        description: Number of LongMemEval-S questions (500 = full)
+        type: string
+        default: "500"
+      shards:
+        description: Parallel shards (1-20)
+        type: string
+        default: "10"
+      qa_top_k:
+        description: Top-k retrieved sessions passed to answer model
+        type: string
+        default: "10"
+      qa_max_context_chars:
+        description: Max context characters passed to answer model (0 = unlimited)
+        type: string
+        default: "0"
+      answer_provider:
+        description: LLM provider for answer generation
+        type: choice
+        default: openai-compatible
+        options:
+          - openai-compatible
+          - gemini
+      answer_model:
+        description: Model name for answer generation
+        type: string
+        default: gpt-4o-mini
+      answer_url:
+        description: Optional custom base URL for answer provider (empty = provider default)
+        type: string
+        default: ""
+      judge_provider:
+        description: LLM provider for LongMemEval judge
+        type: choice
+        default: openai-compatible
+        options:
+          - openai-compatible
+          - gemini
+      judge_model:
+        description: Model name for LongMemEval judge
+        type: string
+        default: gpt-4o-2024-08-06
+      judge_url:
+        description: Optional custom base URL for judge provider (empty = provider default)
+        type: string
+        default: ""
+      llm_delay_ms:
+        description: Delay in milliseconds between LLM requests per shard
+        type: string
+        default: "0"
+      hf_model:
+        description: HuggingFace GGUF model spec for llama-server (used only when source_mode is inline-hybrid)
+        type: string
+        default: unsloth/embeddinggemma-2-GGUF:UD-Q4_K_XL
+      save_to_docs:
+        description: Commit E2E benchmark results and receipts to docs/benchmarks/longmemeval/
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Build Runner & Resolve Assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      shards_json: ${{ steps.plan.outputs.shards_json }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      llama_tag: ${{ steps.llama-release.outputs.tag }}
+      llama_url: ${{ steps.llama-release.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate API keys and inputs
+        shell: bash
+        env:
+          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_RECEIPTS: ${{ inputs.source_receipts }}
+          ANSWER_PROVIDER: ${{ inputs.answer_provider }}
+          ANSWER_URL: ${{ inputs.answer_url }}
+          JUDGE_PROVIDER: ${{ inputs.judge_provider }}
+          JUDGE_URL: ${{ inputs.judge_url }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ELING_BENCH_ANSWER_API_KEY: ${{ secrets.ELING_BENCH_ANSWER_API_KEY }}
+          ELING_BENCH_JUDGE_API_KEY: ${{ secrets.ELING_BENCH_JUDGE_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ "$SOURCE_MODE" = "replay" ] && [ ! -s "$SOURCE_RECEIPTS" ]; then
+            echo "Missing or empty source_receipts file: $SOURCE_RECEIPTS"
+            exit 1
+          fi
+
+          check_provider_key() {
+            local role="$1"
+            local provider="$2"
+            local url="$3"
+            local dedicated_key="$4"
+            local role_upper="$5"
+            if [ -n "$url" ]; then
+              return 0
+            fi
+            if [ -n "$dedicated_key" ]; then
+              return 0
+            fi
+            case "$provider" in
+              openai-compatible)
+                if [ -z "${OPENAI_API_KEY:-}" ]; then
+                  echo "Missing API key for $role ($provider): set ELING_BENCH_${role_upper}_API_KEY or OPENAI_API_KEY"
+                  exit 1
+                fi
+                ;;
+              gemini)
+                if [ -z "${GEMINI_API_KEY:-}" ]; then
+                  echo "Missing API key for $role ($provider): set ELING_BENCH_${role_upper}_API_KEY or GEMINI_API_KEY"
+                  exit 1
+                fi
+                ;;
+              *)
+                echo "Unsupported $role provider: $provider"
+                exit 1
+                ;;
+            esac
+          }
+
+          check_provider_key "answer" "$ANSWER_PROVIDER" "$ANSWER_URL" "${ELING_BENCH_ANSWER_API_KEY:-}" "ANSWER"
+          check_provider_key "judge" "$JUDGE_PROVIDER" "$JUDGE_URL" "${ELING_BENCH_JUDGE_API_KEY:-}" "JUDGE"
+
+      - name: Compute shard matrix
+        id: plan
+        shell: bash
+        env:
+          RAW_SHARDS: ${{ inputs.shards }}
+          RAW_LIMIT: ${{ inputs.limit }}
+        run: |
+          set -euo pipefail
+          SHARDS=$((RAW_SHARDS))
+          LIMIT=$((RAW_LIMIT))
+          if [ "$SHARDS" -lt 1 ]; then SHARDS=1; fi
+          if [ "$SHARDS" -gt 20 ]; then SHARDS=20; fi
+          if [ "$LIMIT" -gt 0 ] && [ "$SHARDS" -gt "$LIMIT" ]; then SHARDS=$LIMIT; fi
+          SHARDS_JSON=$(seq 0 $((SHARDS - 1)) | jq -cs '.')
+          echo "shard_count=$SHARDS" >> "$GITHUB_OUTPUT"
+          echo "shards_json=$SHARDS_JSON" >> "$GITHUB_OUTPUT"
+          echo "Planned shards: $SHARDS ($SHARDS_JSON)"
+
+      - name: Resolve latest llama.cpp Linux x64 release
+        id: llama-release
+        if: inputs.source_mode == 'inline-hybrid'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          RELEASES_JSON=$(curl -fsSL \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10")
+          MATCH=$(echo "$RELEASES_JSON" | jq -r '
+            [.[] | . as $r | .assets[]? | select(.name | test("^llama-.*-bin-ubuntu-x64\\.tar\\.gz$")) | {tag: $r.tag_name, url: .browser_download_url}] | first // empty
+          ')
+          TAG=$(echo "$MATCH" | jq -r '.tag // empty')
+          URL=$(echo "$MATCH" | jq -r '.url // empty')
+          if [ -z "$TAG" ] || [ -z "$URL" ]; then
+            echo "Failed to resolve llama.cpp ubuntu-x64 release asset"
+            exit 1
+          fi
+          echo "Resolved llama.cpp $TAG ($URL)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: benchmark-release
+
+      - name: Build benchmark runner
+        run: cargo build --release --example bench_longmemeval
+
+      - name: Upload benchmark runner binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-bench-binary-${{ github.run_id }}
+          path: target/release/examples/bench_longmemeval
+          retention-days: 1
+
+  e2e-shard:
+    name: E2E Shard ${{ matrix.shard }}/${{ needs.prepare.outputs.shard_count }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.prepare.outputs.shards_json) }}
+    steps:
+      - uses: actions/checkout@v4
+        if: inputs.source_mode == 'replay'
+
+      - name: Download benchmark runner binary
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-bench-binary-${{ github.run_id }}
+          path: bin
+
+      - name: Cache LongMemEval-S dataset
+        uses: actions/cache@v4
+        with:
+          path: .bench-cache/datasets
+          key: longmemeval-s-cleaned-v1
+
+      - name: Download LongMemEval-S dataset if missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .bench-cache/datasets shard-out
+          DATASET=".bench-cache/datasets/longmemeval_s_cleaned.json"
+          if [ ! -s "$DATASET" ]; then
+            curl -fsSL --retry 3 --retry-delay 5 \
+              "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json" \
+              -o "$DATASET.tmp"
+            jq -e 'type == "array" and length > 0' "$DATASET.tmp" >/dev/null
+            mv "$DATASET.tmp" "$DATASET"
+          fi
+
+      - name: Cache llama.cpp binaries
+        if: inputs.source_mode == 'inline-hybrid'
+        uses: actions/cache@v4
+        with:
+          path: .bench-cache/llama-cpp
+          key: llama-cpp-ubuntu-x64-${{ needs.prepare.outputs.llama_tag }}
+
+      - name: Install llama.cpp if missing
+        if: inputs.source_mode == 'inline-hybrid'
+        shell: bash
+        env:
+          LLAMA_URL: ${{ needs.prepare.outputs.llama_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p .bench-cache/llama-cpp
+          if [ -z "$(find .bench-cache/llama-cpp -name llama-server -type f | head -n 1)" ]; then
+            curl -fsSL --retry 3 --retry-delay 5 "$LLAMA_URL" -o /tmp/llama-cpp.tar.gz
+            tar -xzf /tmp/llama-cpp.tar.gz -C .bench-cache/llama-cpp
+            rm -f /tmp/llama-cpp.tar.gz
+          fi
+
+      - name: Cache EmbeddingGemma-2 GGUF model
+        if: inputs.source_mode == 'inline-hybrid'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/llama.cpp
+          key: llama-hf-${{ inputs.hf_model }}
+
+      - name: Cache computed chunk embeddings for shard
+        if: inputs.source_mode == 'inline-hybrid'
+        uses: actions/cache@v4
+        with:
+          path: .bench-cache/embed-cache
+          key: embed-cache-v3c-${{ inputs.hf_model }}-full-n${{ inputs.limit }}-s${{ needs.prepare.outputs.shard_count }}-i${{ matrix.shard }}
+          restore-keys: |
+            embed-cache-v3c-${{ inputs.hf_model }}-full-
+
+      - name: Run E2E LongMemEval shard
+        shell: bash
+        env:
+          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_RECEIPTS: ${{ inputs.source_receipts }}
+          BENCH_LIMIT: ${{ inputs.limit }}
+          BENCH_SHARD_INDEX: ${{ matrix.shard }}
+          BENCH_SHARD_COUNT: ${{ needs.prepare.outputs.shard_count }}
+          QA_TOP_K: ${{ inputs.qa_top_k }}
+          QA_MAX_CONTEXT_CHARS: ${{ inputs.qa_max_context_chars }}
+          ANSWER_PROVIDER: ${{ inputs.answer_provider }}
+          ANSWER_MODEL: ${{ inputs.answer_model }}
+          ANSWER_URL: ${{ inputs.answer_url }}
+          JUDGE_PROVIDER: ${{ inputs.judge_provider }}
+          JUDGE_MODEL: ${{ inputs.judge_model }}
+          JUDGE_URL: ${{ inputs.judge_url }}
+          LLM_DELAY_MS: ${{ inputs.llm_delay_ms }}
+          BENCH_HF_MODEL: ${{ inputs.hf_model }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ELING_BENCH_ANSWER_API_KEY: ${{ secrets.ELING_BENCH_ANSWER_API_KEY }}
+          ELING_BENCH_JUDGE_API_KEY: ${{ secrets.ELING_BENCH_JUDGE_API_KEY }}
+        run: |
+          set -euo pipefail
+          chmod +x bin/bench_longmemeval
+          mkdir -p shard-out
+
+          QA_ARGS=(
+            --dataset .bench-cache/datasets/longmemeval_s_cleaned.json
+            --limit "$BENCH_LIMIT"
+            --shard-index "$BENCH_SHARD_INDEX"
+            --shard-count "$BENCH_SHARD_COUNT"
+            --qa-top-k "$QA_TOP_K"
+            --qa-max-context-chars "$QA_MAX_CONTEXT_CHARS"
+            --answer-provider "$ANSWER_PROVIDER"
+            --answer-model "$ANSWER_MODEL"
+            --judge-provider "$JUDGE_PROVIDER"
+            --judge-model "$JUDGE_MODEL"
+            --llm-delay-ms "$LLM_DELAY_MS"
+            --receipts-out "shard-out/e2e-shard-${BENCH_SHARD_INDEX}.jsonl"
+          )
+          if [ -n "$ANSWER_URL" ]; then
+            QA_ARGS+=(--answer-url "$ANSWER_URL")
+          fi
+          if [ -n "$JUDGE_URL" ]; then
+            QA_ARGS+=(--judge-url "$JUDGE_URL")
+          fi
+
+          case "$SOURCE_MODE" in
+            replay)
+              ./bin/bench_longmemeval \
+                --from-receipts "$SOURCE_RECEIPTS" \
+                "${QA_ARGS[@]}"
+              ;;
+            inline-fts)
+              ./bin/bench_longmemeval \
+                --e2e \
+                --embed-provider none \
+                "${QA_ARGS[@]}"
+              ;;
+            inline-hybrid)
+              mkdir -p .bench-cache/embed-cache
+              LLAMA_SERVER=$(find .bench-cache/llama-cpp -name llama-server -type f | head -n 1)
+              if [ -z "$LLAMA_SERVER" ]; then
+                echo "llama-server binary not found"
+                exit 1
+              fi
+              LLAMA_DIR=$(dirname "$LLAMA_SERVER")
+              export LD_LIBRARY_PATH="$LLAMA_DIR:${LD_LIBRARY_PATH:-}"
+
+              "$LLAMA_SERVER" \
+                -hf "$BENCH_HF_MODEL" \
+                --no-mmproj \
+                --embeddings \
+                --host 127.0.0.1 \
+                --port 8080 \
+                -c 8192 \
+                -b 8192 \
+                -ub 8192 \
+                -np 4 \
+                -fa on \
+                -t "$(nproc)" \
+                > shard-out/llama-server.log 2>&1 &
+              SERVER_PID=$!
+              trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' EXIT
+
+              READY=0
+              for i in $(seq 1 300); do
+                if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+                  echo "llama-server exited unexpectedly:"
+                  tail -n 80 shard-out/llama-server.log || true
+                  exit 1
+                fi
+                if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
+                  READY=1
+                  break
+                fi
+                sleep 2
+              done
+              if [ "$READY" -ne 1 ]; then
+                echo "Timed out waiting for llama-server /health:"
+                tail -n 80 shard-out/llama-server.log || true
+                exit 1
+              fi
+
+              ./bin/bench_longmemeval \
+                --e2e \
+                --embed-provider openai-compatible \
+                --embed-url http://127.0.0.1:8080/v1 \
+                --embed-model embeddinggemma-2 \
+                --embed-cache .bench-cache/embed-cache/embeddings.sqlite \
+                "${QA_ARGS[@]}"
+              ;;
+            *)
+              echo "Unsupported source_mode: $SOURCE_MODE"
+              exit 1
+              ;;
+          esac
+
+      - name: Upload shard receipts
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-shard-${{ matrix.shard }}-${{ github.run_id }}
+          path: shard-out/e2e-shard-${{ matrix.shard }}.jsonl
+          retention-days: 1
+
+  report:
+    name: Merge Shards & Publish E2E Results
+    needs: [prepare, e2e-shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download benchmark runner binary
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-bench-binary-${{ github.run_id }}
+          path: bin
+
+      - name: Download E2E shard receipts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: e2e-shard-*-${{ github.run_id }}
+          path: shard-receipts
+          merge-multiple: true
+
+      - name: Merge E2E shard receipts
+        shell: bash
+        env:
+          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_RECEIPTS: ${{ inputs.source_receipts }}
+          QA_TOP_K: ${{ inputs.qa_top_k }}
+          QA_MAX_CONTEXT_CHARS: ${{ inputs.qa_max_context_chars }}
+          ANSWER_PROVIDER: ${{ inputs.answer_provider }}
+          ANSWER_MODEL: ${{ inputs.answer_model }}
+          JUDGE_PROVIDER: ${{ inputs.judge_provider }}
+          JUDGE_MODEL: ${{ inputs.judge_model }}
+        run: |
+          set -euo pipefail
+          chmod +x bin/bench_longmemeval
+          mkdir -p bench-results
+
+          EMBED_ARGS=()
+          case "$SOURCE_MODE" in
+            inline-fts)
+              EMBED_ARGS+=(--embed-provider none --embed-model none)
+              ;;
+            inline-hybrid)
+              EMBED_ARGS+=(--embed-provider openai-compatible --embed-model embeddinggemma-2)
+              ;;
+            replay)
+              if [[ "$SOURCE_RECEIPTS" == *fts* ]]; then
+                EMBED_ARGS+=(--embed-provider none --embed-model none)
+              else
+                EMBED_ARGS+=(--embed-provider openai-compatible --embed-model embeddinggemma-2)
+              fi
+              ;;
+          esac
+
+          ./bin/bench_longmemeval \
+            --merge-receipts shard-receipts/e2e-shard-*.jsonl \
+            "${EMBED_ARGS[@]}" \
+            --qa-top-k "$QA_TOP_K" \
+            --qa-max-context-chars "$QA_MAX_CONTEXT_CHARS" \
+            --answer-provider "$ANSWER_PROVIDER" \
+            --answer-model "$ANSWER_MODEL" \
+            --judge-provider "$JUDGE_PROVIDER" \
+            --judge-model "$JUDGE_MODEL" \
+            --receipts-out bench-results/e2e-receipts.jsonl \
+            --summary-json bench-results/e2e-summary.json \
+            --summary-md bench-results/e2e-summary.md
+
+      - name: Build E2E report and GitHub Step Summary
+        shell: bash
+        env:
+          SOURCE_MODE: ${{ inputs.source_mode }}
+          SOURCE_RECEIPTS: ${{ inputs.source_receipts }}
+          BENCH_LIMIT: ${{ inputs.limit }}
+          BENCH_SHARDS: ${{ needs.prepare.outputs.shard_count }}
+          QA_TOP_K: ${{ inputs.qa_top_k }}
+          QA_MAX_CONTEXT_CHARS: ${{ inputs.qa_max_context_chars }}
+          ANSWER_PROVIDER: ${{ inputs.answer_provider }}
+          ANSWER_MODEL: ${{ inputs.answer_model }}
+          JUDGE_PROVIDER: ${{ inputs.judge_provider }}
+          JUDGE_MODEL: ${{ inputs.judge_model }}
+          LLM_DELAY_MS: ${{ inputs.llm_delay_ms }}
+          BENCH_HF_MODEL: ${{ inputs.hf_model }}
+        run: |
+          set -euo pipefail
+          mkdir -p bench-results
+          REPORT="bench-results/E2E_RESULTS.md"
+          EXTRA_INPUT=""
+          if [ "$SOURCE_MODE" = "replay" ]; then
+            EXTRA_INPUT=", \`source_receipts=${SOURCE_RECEIPTS}\`"
+          elif [ "$SOURCE_MODE" = "inline-hybrid" ]; then
+            EXTRA_INPUT=", \`hf_model=${BENCH_HF_MODEL}\`"
+          fi
+          {
+            echo "# LongMemEval-S End-to-End QA Benchmark Results"
+            echo ""
+            echo "- **Date (UTC)**: \`$(date -u +"%Y-%m-%dT%H:%M:%SZ")\`"
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
+            echo "- **Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "- **Inputs**: \`source_mode=${SOURCE_MODE}\`${EXTRA_INPUT}, \`limit=${BENCH_LIMIT}\`, \`shards=${BENCH_SHARDS}\`, \`qa_top_k=${QA_TOP_K}\`, \`qa_max_context_chars=${QA_MAX_CONTEXT_CHARS}\`, \`answer=${ANSWER_PROVIDER}/${ANSWER_MODEL}\`, \`judge=${JUDGE_PROVIDER}/${JUDGE_MODEL}\`, \`llm_delay_ms=${LLM_DELAY_MS}\`"
+            echo ""
+          } > "$REPORT"
+
+          if [ -f bench-results/e2e-summary.md ]; then
+            cat bench-results/e2e-summary.md >> "$REPORT"
+            echo "" >> "$REPORT"
+          fi
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit E2E benchmark results to docs/benchmarks/longmemeval
+        if: inputs.save_to_docs
+        shell: bash
+        env:
+          SOURCE_MODE: ${{ inputs.source_mode }}
+          BENCH_LIMIT: ${{ inputs.limit }}
+        run: |
+          set -euo pipefail
+          DEST="docs/benchmarks/longmemeval"
+          mkdir -p "$DEST/receipts"
+          cp bench-results/E2E_RESULTS.md "$DEST/E2E_RESULTS.md"
+          cp bench-results/e2e-summary.json "$DEST/receipts/e2e-summary.json"
+          cp bench-results/e2e-receipts.jsonl "$DEST/receipts/e2e-receipts.jsonl"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$DEST/E2E_RESULTS.md" "$DEST/receipts/e2e-summary.json" "$DEST/receipts/e2e-receipts.jsonl"
+          if git diff --cached --quiet; then
+            echo "No changes to commit in $DEST"
+            exit 0
+          fi
+          git commit -m "docs(bench): update LongMemEval-S E2E results (${SOURCE_MODE}, N=${BENCH_LIMIT}) [skip ci]"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+
+      - name: Upload E2E benchmark receipts and summaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: longmemeval-e2e-${{ inputs.source_mode }}-n${{ inputs.limit }}-${{ github.run_id }}
+          path: bench-results/
+          retention-days: 30
+          if-no-files-found: warn

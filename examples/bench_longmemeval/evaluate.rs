@@ -8,7 +8,7 @@ use eling::core::domain::{
 };
 use eling::core::error::Result;
 use eling::http::embedder::{format_embedding_gemma_titled_document, Embedder};
-use eling::retrieval::HybridRetriever;
+use eling::retrieval::{render_context_blocks, HybridRetriever};
 use eling::sleep::{ConsolidatorConfig, HeuristicConsolidator, SleepConsolidator};
 use eling::store::MemoryStore;
 
@@ -16,8 +16,18 @@ use crate::dataset::{
     format_dims_tag, format_session_content, parse_longmem_date, truncate_utf8, LongMemCase,
 };
 use crate::embed_cache::{populate_chunk_embeddings, ChunkEmbedTarget, EmbedCache};
+use crate::llm_client::ChatClient;
 use crate::metrics::{score_retrieval, CaseReceipt, CaseScores};
+use crate::qa::{build_recall_from_receipt, run_qa_on_context, slice_recall_for_qa};
 use crate::Args;
+
+pub(crate) struct QaRunner<'a> {
+    pub(crate) answerer: &'a dyn ChatClient,
+    pub(crate) judge: &'a dyn ChatClient,
+    pub(crate) qa_top_k: usize,
+    pub(crate) qa_max_context_chars: usize,
+    pub(crate) delay_ms: u64,
+}
 
 pub(crate) fn evaluate_case(
     case: &LongMemCase,
@@ -25,6 +35,7 @@ pub(crate) fn evaluate_case(
     embedder: &dyn Embedder,
     use_embeddings: bool,
     cache: &mut EmbedCache,
+    qa_runner: Option<&QaRunner<'_>>,
 ) -> Result<(CaseReceipt, CaseScores)> {
     let case_start = Instant::now();
     let store = MemoryStore::open_in_memory()?;
@@ -115,6 +126,23 @@ pub(crate) fn evaluate_case(
         .collect();
     let scores = score_retrieval(&ranked_sessions, &gold);
 
+    let qa = match qa_runner {
+        Some(runner) => {
+            let sliced =
+                slice_recall_for_qa(&recalled, runner.qa_top_k, runner.qa_max_context_chars);
+            let rendered = render_context_blocks(&sliced, true);
+            Some(run_qa_on_context(
+                case,
+                &rendered,
+                runner.qa_top_k,
+                runner.answerer,
+                runner.judge,
+                runner.delay_ms,
+            )?)
+        }
+        None => None,
+    };
+
     let receipt = CaseReceipt {
         question_id: case.question_id.clone(),
         question_type: case.question_type.clone(),
@@ -135,8 +163,33 @@ pub(crate) fn evaluate_case(
         missed_any_50: scores.missed_any_50,
         missed_all_50: scores.missed_all_50,
         latency_ms: case_start.elapsed().as_millis(),
+        qa,
     };
     Ok((receipt, scores))
+}
+
+pub(crate) fn evaluate_replay_case(
+    case: &LongMemCase,
+    prior: &CaseReceipt,
+    runner: &QaRunner<'_>,
+) -> Result<CaseReceipt> {
+    let case_start = Instant::now();
+    let sliced =
+        build_recall_from_receipt(case, prior, runner.qa_top_k, runner.qa_max_context_chars)?;
+    let rendered = render_context_blocks(&sliced, true);
+    let qa = run_qa_on_context(
+        case,
+        &rendered,
+        runner.qa_top_k,
+        runner.answerer,
+        runner.judge,
+        runner.delay_ms,
+    )?;
+
+    let mut updated = prior.clone();
+    updated.qa = Some(qa);
+    updated.latency_ms = prior.latency_ms + case_start.elapsed().as_millis();
+    Ok(updated)
 }
 
 fn extract_ranked_sessions(

@@ -11,6 +11,22 @@ pub(crate) struct LongMemCase {
     pub(crate) haystack_session_ids: Vec<String>,
     pub(crate) haystack_sessions: Vec<Vec<LongMemTurn>>,
     pub(crate) answer_session_ids: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_answer")]
+    pub(crate) answer: String,
+}
+
+fn deserialize_answer<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    Ok(match v {
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    })
 }
 
 #[derive(Debug, Deserialize)]

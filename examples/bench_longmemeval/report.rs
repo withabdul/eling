@@ -8,7 +8,7 @@ use eling::core::error::Result;
 use crate::dataset::format_dims_tag;
 use crate::metrics::{
     accumulate_receipt, finalize_by_type, BenchSummary, CaseReceipt, MetricAccumulator,
-    MetricReport,
+    MetricReport, QaSummaryConfig,
 };
 use crate::{ensure_parent_dir, Args};
 
@@ -69,9 +69,34 @@ pub(crate) fn run_merge_receipts(args: &Args) -> Result<()> {
         args.embed_model.clone()
     };
 
+    let has_qa = receipts.iter().any(|r| r.qa.is_some());
+    let detected_qa_top_k = receipts
+        .iter()
+        .find_map(|r| r.qa.as_ref().map(|q| q.qa_top_k))
+        .unwrap_or(args.qa_top_k);
+    let (evaluation_type, qa_config) = if has_qa {
+        (
+            "e2e_qa".to_string(),
+            Some(QaSummaryConfig {
+                mode: "merged_receipts".to_string(),
+                qa_top_k: detected_qa_top_k,
+                qa_max_context_chars: args.qa_max_context_chars,
+                answer_provider: args.answer_provider.clone(),
+                answer_model: args.answer_model.clone(),
+                answer_temperature: args.answer_temperature,
+                answer_max_tokens: args.answer_max_tokens,
+                judge_provider: args.judge_provider.clone(),
+                judge_model: args.judge_model.clone(),
+                judge_max_tokens: args.judge_max_tokens,
+            }),
+        )
+    } else {
+        ("retrieval_only".to_string(), None)
+    };
+
     let summary = BenchSummary {
         benchmark: "LongMemEval".to_string(),
-        evaluation_type: "retrieval_only".to_string(),
+        evaluation_type,
         dataset: args
             .dataset
             .as_ref()
@@ -86,6 +111,7 @@ pub(crate) fn run_merge_receipts(args: &Args) -> Result<()> {
         elapsed_secs: (total_latency_ms as f64) / 1000.0,
         embed_cache_hits: 0,
         embed_cache_misses: 0,
+        qa_config,
         all_cases: all_acc.finalize(),
         answerable_cases: answerable_acc.finalize(),
         abstention_cases: abstention_acc.finalize(),
@@ -110,7 +136,14 @@ pub(crate) fn write_summary_outputs(args: &Args, summary: &BenchSummary) -> Resu
     Ok(())
 }
 
-fn render_markdown_summary(summary: &BenchSummary) -> String {
+pub(crate) fn render_markdown_summary(summary: &BenchSummary) -> String {
+    if summary.all_cases.qa_evaluated > 0 {
+        return render_e2e_markdown_summary(summary);
+    }
+    render_retrieval_markdown_summary(summary)
+}
+
+fn render_retrieval_markdown_summary(summary: &BenchSummary) -> String {
     let mut out = String::new();
     let dims_str = format_dims_tag(summary.embed_dims);
     let prov = &summary.embed_provider;
@@ -186,6 +219,104 @@ fn render_markdown_summary(summary: &BenchSummary) -> String {
     out
 }
 
+fn render_e2e_markdown_summary(summary: &BenchSummary) -> String {
+    let mut out = String::new();
+    let dims_str = format_dims_tag(summary.embed_dims);
+    let prov = &summary.embed_provider;
+    let model = &summary.embed_model;
+    let sleep = summary.sleep_enabled;
+    let top_k = summary.top_k;
+    let qa_acc = summary
+        .all_cases
+        .qa_accuracy
+        .map(|a| format!("{:.1}%", a * 100.0))
+        .unwrap_or_else(|| "-".to_string());
+
+    let (ans_info, judge_info, qa_top_k_str, mode_str) = match summary.qa_config {
+        Some(ref cfg) => (
+            format!("{}/{}", cfg.answer_provider, cfg.answer_model),
+            format!("{}/{}", cfg.judge_provider, cfg.judge_model),
+            cfg.qa_top_k.to_string(),
+            cfg.mode.as_str(),
+        ),
+        None => (
+            "-".to_string(),
+            "-".to_string(),
+            "-".to_string(),
+            summary.evaluation_type.as_str(),
+        ),
+    };
+
+    let _ = writeln!(
+        &mut out,
+        "### LongMemEval End-to-End QA Benchmark (`{ans_info}`, retrieval `{prov}` / `{model}`)"
+    );
+    let _ = writeln!(&mut out);
+    let _ = writeln!(
+        &mut out,
+        "- **Evaluation Type**: End-to-end QA (`{mode_str}`), judge `{judge_info}`"
+    );
+    let _ = writeln!(
+        &mut out,
+        "- **Config**: `provider={prov}`, `model={model}`, `dims={dims_str}`, `sleep={sleep}`, \
+         `top_k={top_k}`, `qa_top_k={qa_top_k_str}`, `N={}`",
+        summary.total_cases
+    );
+    let _ = writeln!(
+        &mut out,
+        "- **Headline (QA={}, Retrieval={})**: `QA Acc = {}` ({}/{}), `parse_fail = {}`, \
+         `cov@5 = {:.3}`, `cov@10 = {:.3}`, `all@5 = {:.3}`, `all@10 = {:.3}`, \
+         `tokens = {} in / {} out`",
+        summary.all_cases.qa_evaluated,
+        summary.all_cases.count,
+        qa_acc,
+        summary.all_cases.qa_correct,
+        summary.all_cases.qa_evaluated,
+        summary.all_cases.qa_parse_failures,
+        summary.all_cases.coverage_5,
+        summary.all_cases.coverage_10,
+        summary.all_cases.strict_all_5,
+        summary.all_cases.strict_all_10,
+        summary.all_cases.total_prompt_tokens,
+        summary.all_cases.total_completion_tokens
+    );
+    let _ = writeln!(&mut out);
+    let _ = writeln!(
+        &mut out,
+        "| Question type | n | QA Acc | R@5 (cov@5) | R@10 (cov@10) | all@5 | all@10 | Avg Prompt Tok |"
+    );
+    let _ = writeln!(&mut out, "|---|---:|---:|---:|---:|---:|---:|---:|");
+
+    let ordered_types = [
+        "knowledge-update",
+        "single-session-assistant",
+        "single-session-user",
+        "single-session-preference",
+        "temporal-reasoning",
+        "multi-session",
+    ];
+    for qtype in ordered_types {
+        if let Some(report) = summary.by_question_type.get(qtype) {
+            write_e2e_metric_row(&mut out, qtype, report);
+        }
+    }
+    for (qtype, report) in &summary.by_question_type {
+        if !ordered_types.contains(&qtype.as_str()) {
+            write_e2e_metric_row(&mut out, qtype, report);
+        }
+    }
+    write_e2e_metric_row(
+        &mut out,
+        "**Overall (non-abstention)**",
+        &summary.answerable_cases,
+    );
+    if summary.abstention_cases.count > 0 || summary.abstention_cases.qa_evaluated > 0 {
+        write_e2e_metric_row(&mut out, "**Abstention**", &summary.abstention_cases);
+    }
+    write_e2e_metric_row(&mut out, "**Overall (full)**", &summary.all_cases);
+    out
+}
+
 fn write_metric_row(out: &mut String, label: &str, r: &MetricReport) {
     let _ = writeln!(
         out,
@@ -199,5 +330,37 @@ fn write_metric_row(out: &mut String, label: &str, r: &MetricReport) {
         r.strict_all_5,
         r.strict_all_10,
         r.misses_at_50
+    );
+}
+
+fn write_e2e_metric_row(out: &mut String, label: &str, r: &MetricReport) {
+    let n = r.qa_evaluated.max(r.count);
+    let qa_acc = r
+        .qa_accuracy
+        .map(|a| format!("{:.1}%", a * 100.0))
+        .unwrap_or_else(|| "-".to_string());
+    let (cov5, cov10, all5, all10) = if r.count > 0 {
+        (
+            format!("{:.3}", r.coverage_5),
+            format!("{:.3}", r.coverage_10),
+            format!("{:.3}", r.strict_all_5),
+            format!("{:.3}", r.strict_all_10),
+        )
+    } else {
+        (
+            "-".to_string(),
+            "-".to_string(),
+            "-".to_string(),
+            "-".to_string(),
+        )
+    };
+    let avg_tok = r
+        .mean_answer_prompt_tokens
+        .map(|t| format!("{t:.0}"))
+        .unwrap_or_else(|| "-".to_string());
+
+    let _ = writeln!(
+        out,
+        "| {label} | {n} | {qa_acc} | {cov5} | {cov10} | {all5} | {all10} | {avg_tok} |"
     );
 }

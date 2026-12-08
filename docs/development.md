@@ -127,6 +127,58 @@ Trigger `.github/workflows/benchmark.yml` via `workflow_dispatch` with configura
 - `run_sleep`: toggle heuristic `SleepConsolidator` before retrieval
 - `save_to_docs`: automatically commits updated `RESULTS.md` and JSON/JSONL receipts to `docs/benchmarks/longmemeval/`
 
+### End-to-End QA Evaluation (`--from-receipts` & `--e2e`)
+
+`bench_longmemeval` also supports end-to-end QA answer generation and LongMemEval LLM judging either by replaying precomputed retrieval receipts (`--from-receipts`) or running retrieval and QA inline (`--e2e`):
+
+```bash
+# Replay precomputed hybrid retrieval receipts with OpenAI-compatible answer & judge models
+export OPENAI_API_KEY="sk-..."
+
+./target/release/examples/bench_longmemeval \
+  --dataset path/to/longmemeval_s_cleaned.json \
+  --from-receipts docs/benchmarks/longmemeval/receipts/hybrid-receipts.jsonl \
+  --limit 500 \
+  --qa-top-k 10 \
+  --qa-max-context-chars 0 \
+  --answer-provider openai-compatible \
+  --answer-model gpt-4o-mini \
+  --judge-provider openai-compatible \
+  --judge-model gpt-4o-2024-08-06 \
+  --receipts-out e2e-receipts.jsonl \
+  --summary-json e2e-summary.json \
+  --summary-md e2e-summary.md \
+  --resume
+```
+
+```bash
+# Replay with native Gemini provider and inter-request delay; use --e2e for inline retrieval + QA
+export GEMINI_API_KEY="..."
+
+./target/release/examples/bench_longmemeval \
+  --dataset path/to/longmemeval_s_cleaned.json \
+  --from-receipts docs/benchmarks/longmemeval/receipts/hybrid-receipts.jsonl \
+  --limit 500 \
+  --qa-top-k 10 \
+  --answer-provider gemini \
+  --answer-model gemini-2.5-flash \
+  --judge-provider gemini \
+  --judge-model gemini-2.5-pro \
+  --llm-delay-ms 200 \
+  --receipts-out e2e-receipts.jsonl \
+  --summary-json e2e-summary.json \
+  --summary-md e2e-summary.md \
+  --resume
+```
+
+- Pass `--e2e` with `--embed-provider none` (FTS5-only) or `--embed-provider openai-compatible --embed-url http://127.0.0.1:8080/v1 --embed-model embeddinggemma-2 --embed-cache ...` (hybrid) instead of `--from-receipts` to run retrieval and QA in one pass.
+- Use `--resume` to skip `question_id` entries already written to `--receipts-out`, and `--answer-url` / `--judge-url` to target custom endpoints.
+
+Trigger [`.github/workflows/e2e-benchmark.yml`](../.github/workflows/e2e-benchmark.yml) via `workflow_dispatch` with `source_mode` (`replay` | `inline-fts` | `inline-hybrid`), `source_receipts`, `limit`, `shards` (`1..20`), `qa_top_k`, `qa_max_context_chars`, `answer_*` / `judge_*`, `llm_delay_ms`, `hf_model`, and `save_to_docs` (commits `E2E_RESULTS.md`, `e2e-summary.json`, and `e2e-receipts.jsonl` only). The workflow reads these repository secrets:
+- `OPENAI_API_KEY`: default key when `answer_provider` or `judge_provider` is `openai-compatible` (with empty custom URL)
+- `GEMINI_API_KEY`: default key when `answer_provider` or `judge_provider` is `gemini` (with empty custom URL)
+- `ELING_BENCH_ANSWER_API_KEY` / `ELING_BENCH_JUDGE_API_KEY`: optional per-role overrides that take precedence over `OPENAI_API_KEY` and `GEMINI_API_KEY`
+
 ---
 
 ## 5. CI/CD & Release Packaging

@@ -16,7 +16,23 @@ pub(crate) struct CaseScores {
     pub(crate) missed_all_50: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct QaReceipt {
+    pub(crate) qa_top_k: usize,
+    pub(crate) context_chars: usize,
+    pub(crate) gold_answer: String,
+    pub(crate) hypothesis: String,
+    pub(crate) judge_correct: Option<bool>,
+    pub(crate) judge_raw: String,
+    pub(crate) answer_latency_ms: u128,
+    pub(crate) judge_latency_ms: u128,
+    pub(crate) answer_prompt_tokens: u64,
+    pub(crate) answer_completion_tokens: u64,
+    pub(crate) judge_prompt_tokens: u64,
+    pub(crate) judge_completion_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CaseReceipt {
     pub(crate) question_id: String,
     pub(crate) question_type: String,
@@ -37,6 +53,8 @@ pub(crate) struct CaseReceipt {
     pub(crate) missed_any_50: bool,
     pub(crate) missed_all_50: bool,
     pub(crate) latency_ms: u128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) qa: Option<QaReceipt>,
 }
 
 impl CaseReceipt {
@@ -71,10 +89,17 @@ pub(crate) struct MetricAccumulator {
     strict_all_50: f64,
     misses_at_50: usize,
     zero_hit_misses_at_50: usize,
+    qa_evaluated: usize,
+    qa_correct: usize,
+    qa_parse_failures: usize,
+    answer_prompt_tokens_sum: u64,
+    answer_latency_ms_sum: u128,
+    total_prompt_tokens: u64,
+    total_completion_tokens: u64,
 }
 
 impl MetricAccumulator {
-    pub(crate) fn add(&mut self, scores: CaseScores) {
+    pub(crate) fn add_retrieval(&mut self, scores: CaseScores) {
         self.count += 1;
         self.recall_any_5 += scores.recall_any_5;
         self.strict_all_5 += scores.strict_all_5;
@@ -93,26 +118,65 @@ impl MetricAccumulator {
         }
     }
 
+    pub(crate) fn add_qa(&mut self, qa: &QaReceipt) {
+        self.qa_evaluated += 1;
+        match qa.judge_correct {
+            Some(true) => self.qa_correct += 1,
+            Some(false) => {}
+            None => self.qa_parse_failures += 1,
+        }
+        self.answer_prompt_tokens_sum += qa.answer_prompt_tokens;
+        self.answer_latency_ms_sum += qa.answer_latency_ms;
+        self.total_prompt_tokens += qa.answer_prompt_tokens + qa.judge_prompt_tokens;
+        self.total_completion_tokens += qa.answer_completion_tokens + qa.judge_completion_tokens;
+    }
+
     pub(crate) fn finalize(&self) -> MetricReport {
-        if self.count == 0 {
+        if self.count == 0 && self.qa_evaluated == 0 {
             return MetricReport::default();
         }
-        let n = self.count as f64;
-        MetricReport {
-            count: self.count,
-            recall_any_5: self.recall_any_5 / n,
-            strict_all_5: self.strict_all_5 / n,
-            coverage_5: self.coverage_5 / n,
-            ndcg_5: self.ndcg_5 / n,
-            recall_any_10: self.recall_any_10 / n,
-            strict_all_10: self.strict_all_10 / n,
-            coverage_10: self.coverage_10 / n,
-            ndcg_10: self.ndcg_10 / n,
-            strict_all_50: self.strict_all_50 / n,
-            misses_at_50: self.misses_at_50,
-            zero_hit_misses_at_50: self.zero_hit_misses_at_50,
+        let mut report = if self.count > 0 {
+            let n = self.count as f64;
+            MetricReport {
+                count: self.count,
+                recall_any_5: self.recall_any_5 / n,
+                strict_all_5: self.strict_all_5 / n,
+                coverage_5: self.coverage_5 / n,
+                ndcg_5: self.ndcg_5 / n,
+                recall_any_10: self.recall_any_10 / n,
+                strict_all_10: self.strict_all_10 / n,
+                coverage_10: self.coverage_10 / n,
+                ndcg_10: self.ndcg_10 / n,
+                strict_all_50: self.strict_all_50 / n,
+                misses_at_50: self.misses_at_50,
+                zero_hit_misses_at_50: self.zero_hit_misses_at_50,
+                ..MetricReport::default()
+            }
+        } else {
+            MetricReport::default()
+        };
+
+        if self.qa_evaluated > 0 {
+            let qa_n = self.qa_evaluated as f64;
+            report.qa_evaluated = self.qa_evaluated;
+            report.qa_correct = self.qa_correct;
+            report.qa_parse_failures = self.qa_parse_failures;
+            report.qa_accuracy = Some(self.qa_correct as f64 / qa_n);
+            report.mean_answer_prompt_tokens = Some(self.answer_prompt_tokens_sum as f64 / qa_n);
+            report.mean_answer_latency_ms = Some(self.answer_latency_ms_sum as f64 / qa_n);
+            report.total_prompt_tokens = self.total_prompt_tokens;
+            report.total_completion_tokens = self.total_completion_tokens;
         }
+        report
     }
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -129,6 +193,36 @@ pub(crate) struct MetricReport {
     pub(crate) strict_all_50: f64,
     pub(crate) misses_at_50: usize,
     pub(crate) zero_hit_misses_at_50: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub(crate) qa_evaluated: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub(crate) qa_correct: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub(crate) qa_parse_failures: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) qa_accuracy: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mean_answer_prompt_tokens: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mean_answer_latency_ms: Option<f64>,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub(crate) total_prompt_tokens: u64,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub(crate) total_completion_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct QaSummaryConfig {
+    pub(crate) mode: String,
+    pub(crate) qa_top_k: usize,
+    pub(crate) qa_max_context_chars: usize,
+    pub(crate) answer_provider: String,
+    pub(crate) answer_model: String,
+    pub(crate) answer_temperature: f32,
+    pub(crate) answer_max_tokens: u32,
+    pub(crate) judge_provider: String,
+    pub(crate) judge_model: String,
+    pub(crate) judge_max_tokens: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -145,6 +239,8 @@ pub(crate) struct BenchSummary {
     pub(crate) elapsed_secs: f64,
     pub(crate) embed_cache_hits: usize,
     pub(crate) embed_cache_misses: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) qa_config: Option<QaSummaryConfig>,
     pub(crate) all_cases: MetricReport,
     pub(crate) answerable_cases: MetricReport,
     pub(crate) abstention_cases: MetricReport,
@@ -159,18 +255,30 @@ pub(crate) fn accumulate_receipt(
     abstention_acc: &mut MetricAccumulator,
     by_type_acc: &mut BTreeMap<String, MetricAccumulator>,
 ) {
-    if receipt.gold_session_count == 0 {
-        return;
+    if receipt.gold_session_count > 0 {
+        all_acc.add_retrieval(scores);
+        if receipt.is_abstention {
+            abstention_acc.add_retrieval(scores);
+        } else {
+            answerable_acc.add_retrieval(scores);
+            by_type_acc
+                .entry(receipt.question_type.clone())
+                .or_default()
+                .add_retrieval(scores);
+        }
     }
-    all_acc.add(scores);
-    if receipt.is_abstention {
-        abstention_acc.add(scores);
-    } else {
-        answerable_acc.add(scores);
-        by_type_acc
-            .entry(receipt.question_type.clone())
-            .or_default()
-            .add(scores);
+
+    if let Some(ref qa) = receipt.qa {
+        all_acc.add_qa(qa);
+        if receipt.is_abstention {
+            abstention_acc.add_qa(qa);
+        } else {
+            answerable_acc.add_qa(qa);
+            by_type_acc
+                .entry(receipt.question_type.clone())
+                .or_default()
+                .add_qa(qa);
+        }
     }
 }
 
