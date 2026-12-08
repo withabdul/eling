@@ -273,7 +273,7 @@ function Install-CliBundle {
         Copy-Item -Path $stageIntegrations -Destination $destIntegrations -Recurse -Force
     }
 
-    foreach ($docFile in @("README.md", "LICENSE")) {
+    foreach ($docFile in @("README.md", "LICENSE", "NOTICE")) {
         $srcDoc = Join-Path $stage $docFile
         if (Test-Path $srcDoc) {
             Copy-Item -Path $srcDoc -Destination (Join-Path $DestDir $docFile) -Force
@@ -512,7 +512,7 @@ function Invoke-Uninstall {
             Remove-Item -Path $path -Recurse -Force
         }
     }
-    foreach ($docFile in @("README.md", "LICENSE")) {
+    foreach ($docFile in @("README.md", "LICENSE", "NOTICE")) {
         $path = Join-Path $DestDir $docFile
         if (Test-Path $path) {
             Remove-Item -Path $path -Force

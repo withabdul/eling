@@ -6,7 +6,7 @@
 [![LoCoMo CI](https://github.com/withabdul/eling/actions/workflows/locomo-benchmark.yml/badge.svg)](https://github.com/withabdul/eling/actions/workflows/locomo-benchmark.yml)
 [![Release](https://img.shields.io/github/v/release/withabdul/eling?label=release)](https://github.com/withabdul/eling/releases)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg?logo=rust)](https://www.rust-lang.org)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![LongMemEval-S R@5](https://img.shields.io/badge/LongMemEval--S%20R%405-99.6%25%20%280--LLM%29-brightgreen)](docs/benchmarks/longmemeval/RESULTS.md)
 [![LongMemEval-S E2E QA](https://img.shields.io/badge/LongMemEval--S%20E2E%20QA-92.2%25-brightgreen)](docs/benchmarks/longmemeval/E2E_RESULTS.md)
 [![LoCoMo R@10](https://img.shields.io/badge/LoCoMo%20Blind%20R%4010-97.7%25%20%280--LLM%29-brightgreen)](docs/benchmarks/locomo/RESULTS.md)
@@ -67,7 +67,7 @@ flowchart TD
 | **Fully Offline / Zero-API** | **Yes** (FTS-only or local `embeddinggemma-2` / ONNX) | **Yes** (Raw / Hybrid modes) | Partial (requires local LLM + embedder + vector DB) | Cloud-first API |
 | **Hard-Scrub Unlearning** | **Transactional scrub** across L0, L1, FTS5, vectors, graph, `AGENTS.md` | Delete / re-index | API delete | Versioning (`updates`/`extends`/`derives`) + delete |
 | **Coding Agent Integration** | Multi-harness MCP server + CLI + hooks (Antigravity, Codex, Cursor, OpenCode) + `AGENTS.md` | MCP server + CLI | SDK + MCP integrations | API + SDK + MCP |
-| **License** | MIT | MIT | Apache-2.0 (OSS) / Proprietary (Platform v3) | MIT (OSS repo) / Managed SaaS |
+| **License** | Apache-2.0 | MIT | Apache-2.0 (OSS) / Proprietary (Platform v3) | MIT (OSS repo) / Managed SaaS |
 
 ### LongMemEval-S (500 Questions)
 
@@ -409,4 +409,4 @@ Detailed guides live in [`docs/`](docs/README.md):
 
 ## License
 
-Licensed under the [MIT License](LICENSE). Copyright (c) 2026 `withabdul`.
+Licensed under the [Apache License, Version 2.0](LICENSE) (see [NOTICE](NOTICE)). Copyright (c) 2026 `withabdul`.

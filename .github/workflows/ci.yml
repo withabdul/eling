@@ -73,7 +73,7 @@ jobs:
           printf '#!/usr/bin/env sh\necho "eling 0.0.0-test"\n' > "$WORK/pkg-cli/bin/eling"
           chmod +x "$WORK/pkg-cli/bin/eling"
           cp -R integrations "$WORK/pkg-cli/integrations"
-          cp README.md LICENSE "$WORK/pkg-cli/"
+          cp README.md LICENSE NOTICE "$WORK/pkg-cli/"
           tar -czf "$MOCK_REPO/eling-cli-x86_64-unknown-linux-gnu.tar.gz" -C "$WORK/pkg-cli" .
 
           mkdir -p "$WORK/pkg-plugin/eling/rules"
@@ -129,7 +129,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $pkgCli "bin") | Out-Null
           Set-Content -Path (Join-Path $pkgCli "bin\eling.exe") -Value "mock-exe" -NoNewline
           Copy-Item -Recurse integrations (Join-Path $pkgCli "integrations")
-          Copy-Item README.md, LICENSE $pkgCli
+          Copy-Item README.md, LICENSE, NOTICE $pkgCli
           Compress-Archive -Path "$pkgCli\*" -DestinationPath (Join-Path $mockRepo "eling-cli-x86_64-pc-windows-msvc.zip")
 
           $pkgPlugin = Join-Path $work "pkg-plugin\eling"

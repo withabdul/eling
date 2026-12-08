@@ -4,7 +4,7 @@ version = "0.5.2"
 edition = "2021"
 rust-version = "1.85"
 description = "Local-first, low-infra high-recall AI memory engine and Antigravity plugin"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "eling"

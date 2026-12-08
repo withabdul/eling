@@ -416,6 +416,9 @@ install_cli_bundle() {
   if [ -f "${stage}/LICENSE" ]; then
     cp "${stage}/LICENSE" "${INSTALL_DIR}/LICENSE"
   fi
+  if [ -f "${stage}/NOTICE" ]; then
+    cp "${stage}/NOTICE" "${INSTALL_DIR}/NOTICE"
+  fi
 
   log "Installed eling binary to ${INSTALL_DIR}/bin/eling"
 }
@@ -600,7 +603,7 @@ prompt_optional_features() {
 run_uninstall() {
   log "Uninstalling eling from ${INSTALL_DIR}..."
   rm -rf "${INSTALL_DIR:?}/bin" "${INSTALL_DIR:?}/integrations"
-  rm -f "${INSTALL_DIR}/README.md" "${INSTALL_DIR}/LICENSE"
+  rm -f "${INSTALL_DIR}/README.md" "${INSTALL_DIR}/LICENSE" "${INSTALL_DIR}/NOTICE"
   remove_shell_profiles
   log "Removed eling binaries and integrations."
   log "Preserved user data (memory.db, config.json, AGENTS.md) in ${INSTALL_DIR}."
