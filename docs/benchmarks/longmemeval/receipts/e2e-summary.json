@@ -8,7 +8,7 @@
   "sleep_enabled": false,
   "top_k": 50,
   "total_cases": 500,
-  "elapsed_secs": 2444.853,
+  "elapsed_secs": 4352.613,
   "embed_cache_hits": 0,
   "embed_cache_misses": 0,
   "qa_config": {
@@ -18,10 +18,10 @@
     "answer_provider": "openai-compatible",
     "answer_model": "deepseek-v4.1-flash-eoy-holiday",
     "answer_temperature": 0.0,
-    "answer_max_tokens": 4096,
+    "answer_thinking_level": "medium",
     "judge_provider": "openai-compatible",
     "judge_model": "deepseek-v4.1-flash-eoy-holiday",
-    "judge_max_tokens": 1024
+    "judge_thinking_level": "low"
   },
   "all_cases": {
     "count": 500,
@@ -37,12 +37,12 @@
     "misses_at_50": 0,
     "zero_hit_misses_at_50": 0,
     "qa_evaluated": 500,
-    "qa_correct": 415,
-    "qa_accuracy": 0.83,
-    "mean_answer_prompt_tokens": 28088.74,
-    "mean_answer_latency_ms": 2633.864,
-    "total_prompt_tokens": 14177199,
-    "total_completion_tokens": 52594
+    "qa_correct": 461,
+    "qa_accuracy": 0.922,
+    "mean_answer_prompt_tokens": 28113.74,
+    "mean_answer_latency_ms": 5241.92,
+    "total_prompt_tokens": 14190051,
+    "total_completion_tokens": 249767
   },
   "answerable_cases": {
     "count": 470,
@@ -58,12 +58,12 @@
     "misses_at_50": 0,
     "zero_hit_misses_at_50": 0,
     "qa_evaluated": 470,
-    "qa_correct": 387,
-    "qa_accuracy": 0.823404255319149,
-    "mean_answer_prompt_tokens": 28085.572340425533,
-    "mean_answer_latency_ms": 2639.0021276595744,
-    "total_prompt_tokens": 13326726,
-    "total_completion_tokens": 50368
+    "qa_correct": 433,
+    "qa_accuracy": 0.9212765957446809,
+    "mean_answer_prompt_tokens": 28110.572340425533,
+    "mean_answer_latency_ms": 5221.678723404255,
+    "total_prompt_tokens": 13338146,
+    "total_completion_tokens": 239240
   },
   "abstention_cases": {
     "count": 30,
@@ -81,10 +81,10 @@
     "qa_evaluated": 30,
     "qa_correct": 28,
     "qa_accuracy": 0.9333333333333333,
-    "mean_answer_prompt_tokens": 28138.366666666665,
-    "mean_answer_latency_ms": 2553.366666666667,
-    "total_prompt_tokens": 850473,
-    "total_completion_tokens": 2226
+    "mean_answer_prompt_tokens": 28163.366666666665,
+    "mean_answer_latency_ms": 5559.033333333334,
+    "total_prompt_tokens": 851905,
+    "total_completion_tokens": 10527
   },
   "by_question_type": {
     "knowledge-update": {
@@ -101,12 +101,12 @@
       "misses_at_50": 0,
       "zero_hit_misses_at_50": 0,
       "qa_evaluated": 72,
-      "qa_correct": 66,
-      "qa_accuracy": 0.9166666666666666,
-      "mean_answer_prompt_tokens": 28553.61111111111,
-      "mean_answer_latency_ms": 2515.152777777778,
-      "total_prompt_tokens": 2070412,
-      "total_completion_tokens": 5755
+      "qa_correct": 69,
+      "qa_accuracy": 0.9583333333333334,
+      "mean_answer_prompt_tokens": 28578.61111111111,
+      "mean_answer_latency_ms": 9818.111111111111,
+      "total_prompt_tokens": 2071941,
+      "total_completion_tokens": 22523
     },
     "multi-session": {
       "count": 121,
@@ -122,12 +122,12 @@
       "misses_at_50": 0,
       "zero_hit_misses_at_50": 0,
       "qa_evaluated": 121,
-      "qa_correct": 89,
-      "qa_accuracy": 0.7355371900826446,
-      "mean_answer_prompt_tokens": 28442.289256198346,
-      "mean_answer_latency_ms": 2611.9256198347107,
-      "total_prompt_tokens": 3473909,
-      "total_completion_tokens": 15644
+      "qa_correct": 100,
+      "qa_accuracy": 0.8264462809917356,
+      "mean_answer_prompt_tokens": 28467.289256198346,
+      "mean_answer_latency_ms": 3942.8429752066118,
+      "total_prompt_tokens": 3474707,
+      "total_completion_tokens": 84246
     },
     "single-session-assistant": {
       "count": 56,
@@ -145,10 +145,10 @@
       "qa_evaluated": 56,
       "qa_correct": 56,
       "qa_accuracy": 1.0,
-      "mean_answer_prompt_tokens": 24016.964285714286,
-      "mean_answer_latency_ms": 2534.5178571428573,
-      "total_prompt_tokens": 1358290,
-      "total_completion_tokens": 4122
+      "mean_answer_prompt_tokens": 24041.964285714286,
+      "mean_answer_latency_ms": 6464.482142857143,
+      "total_prompt_tokens": 1359382,
+      "total_completion_tokens": 9878
     },
     "single-session-preference": {
       "count": 30,
@@ -164,12 +164,12 @@
       "misses_at_50": 0,
       "zero_hit_misses_at_50": 0,
       "qa_evaluated": 30,
-      "qa_correct": 26,
-      "qa_accuracy": 0.8666666666666667,
-      "mean_answer_prompt_tokens": 29926.566666666666,
-      "mean_answer_latency_ms": 4564.4,
-      "total_prompt_tokens": 912700,
-      "total_completion_tokens": 9208
+      "qa_correct": 27,
+      "qa_accuracy": 0.9,
+      "mean_answer_prompt_tokens": 29951.566666666666,
+      "mean_answer_latency_ms": 7316.7,
+      "total_prompt_tokens": 916072,
+      "total_completion_tokens": 41089
     },
     "single-session-user": {
       "count": 64,
@@ -185,12 +185,12 @@
       "misses_at_50": 0,
       "zero_hit_misses_at_50": 0,
       "qa_evaluated": 64,
-      "qa_correct": 64,
-      "qa_accuracy": 1.0,
-      "mean_answer_prompt_tokens": 28307.40625,
-      "mean_answer_latency_ms": 2251.421875,
-      "total_prompt_tokens": 1822943,
-      "total_completion_tokens": 2805
+      "qa_correct": 61,
+      "qa_accuracy": 0.953125,
+      "mean_answer_prompt_tokens": 28332.40625,
+      "mean_answer_latency_ms": 1947.5625,
+      "total_prompt_tokens": 1825073,
+      "total_completion_tokens": 10382
     },
     "temporal-reasoning": {
       "count": 127,
@@ -206,12 +206,12 @@
       "misses_at_50": 0,
       "zero_hit_misses_at_50": 0,
       "qa_evaluated": 127,
-      "qa_correct": 86,
-      "qa_accuracy": 0.6771653543307087,
-      "mean_answer_prompt_tokens": 28727.72440944882,
-      "mean_answer_latency_ms": 2521.582677165354,
-      "total_prompt_tokens": 3688472,
-      "total_completion_tokens": 12834
+      "qa_correct": 120,
+      "qa_accuracy": 0.9448818897637795,
+      "mean_answer_prompt_tokens": 28752.72440944882,
+      "mean_answer_latency_ms": 4441.299212598426,
+      "total_prompt_tokens": 3690971,
+      "total_completion_tokens": 71122
     }
   }
 }
