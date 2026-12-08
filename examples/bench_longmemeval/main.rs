@@ -24,7 +24,7 @@ use eling::http::embedder::{Embedder, NoopEmbedder, OllamaEmbedder, OpenAiEmbedd
 use dataset::LongMemCase;
 use embed_cache::EmbedCache;
 use evaluate::{evaluate_case, evaluate_replay_case, QaRunner};
-use llm_client::{ChatClientConfig, ChatProvider, HttpChatClient};
+use llm_client::{normalize_thinking_level, ChatClientConfig, ChatProvider, HttpChatClient};
 use metrics::{
     accumulate_receipt, finalize_by_type, BenchSummary, CaseReceipt, MetricAccumulator,
     QaSummaryConfig,
@@ -129,8 +129,11 @@ pub(crate) struct Args {
     #[arg(long, default_value_t = 0.0)]
     pub(crate) answer_temperature: f32,
 
-    #[arg(long, default_value_t = 512)]
-    pub(crate) answer_max_tokens: u32,
+    #[arg(long, env = "ELING_BENCH_ANSWER_MAX_TOKENS")]
+    pub(crate) answer_max_tokens: Option<u32>,
+
+    #[arg(long, env = "ELING_BENCH_ANSWER_THINKING_LEVEL")]
+    pub(crate) answer_thinking_level: Option<String>,
 
     #[arg(
         long,
@@ -155,8 +158,11 @@ pub(crate) struct Args {
     #[arg(long, default_value_t = 120_000)]
     pub(crate) judge_timeout_ms: u64,
 
-    #[arg(long, default_value_t = 32)]
-    pub(crate) judge_max_tokens: u32,
+    #[arg(long, env = "ELING_BENCH_JUDGE_MAX_TOKENS")]
+    pub(crate) judge_max_tokens: Option<u32>,
+
+    #[arg(long, env = "ELING_BENCH_JUDGE_THINKING_LEVEL")]
+    pub(crate) judge_thinking_level: Option<String>,
 
     #[arg(long, default_value_t = 4)]
     pub(crate) llm_max_retries: usize,
@@ -285,27 +291,53 @@ fn open_receipt_writer_and_resume(
     Ok(Some(BufWriter::new(File::create(path)?)))
 }
 
+pub(crate) fn resolve_max_tokens(
+    explicit: Option<u32>,
+    provider: ChatProvider,
+    is_judge: bool,
+) -> Option<u32> {
+    match explicit {
+        Some(0) => None,
+        Some(n) => Some(n),
+        None => match (provider, is_judge) {
+            (ChatProvider::OpenAiCompatible, false) => Some(512),
+            (ChatProvider::OpenAiCompatible, true) => Some(32),
+            (ChatProvider::Gemini, false) => Some(4096),
+            (ChatProvider::Gemini, true) => Some(1024),
+        },
+    }
+}
+
 fn build_qa_clients(args: &Args) -> Result<(HttpChatClient, HttpChatClient, QaSummaryConfig)> {
+    let ans_provider = ChatProvider::parse(&args.answer_provider)?;
+    let judge_provider = ChatProvider::parse(&args.judge_provider)?;
+    let ans_max_tokens = resolve_max_tokens(args.answer_max_tokens, ans_provider, false);
+    let judge_max_tokens = resolve_max_tokens(args.judge_max_tokens, judge_provider, true);
+    let ans_thinking = normalize_thinking_level(args.answer_thinking_level.as_deref())?;
+    let judge_thinking = normalize_thinking_level(args.judge_thinking_level.as_deref())?;
+
     let ans_cfg = resolve_chat_config(
         "answer",
-        &args.answer_provider,
+        ans_provider,
         args.answer_url.as_deref(),
         &args.answer_model,
         args.answer_api_key.as_deref(),
         args.answer_timeout_ms,
         args.answer_temperature,
-        Some(args.answer_max_tokens),
+        ans_max_tokens,
+        ans_thinking.clone(),
         args.llm_max_retries,
     )?;
     let judge_cfg = resolve_chat_config(
         "judge",
-        &args.judge_provider,
+        judge_provider,
         args.judge_url.as_deref(),
         &args.judge_model,
         args.judge_api_key.as_deref(),
         args.judge_timeout_ms,
         0.0,
-        Some(args.judge_max_tokens),
+        judge_max_tokens,
+        judge_thinking.clone(),
         args.llm_max_retries,
     )?;
 
@@ -321,10 +353,12 @@ fn build_qa_clients(args: &Args) -> Result<(HttpChatClient, HttpChatClient, QaSu
         answer_provider: ans_cfg.provider.as_str().to_string(),
         answer_model: ans_cfg.model.clone(),
         answer_temperature: ans_cfg.temperature,
-        answer_max_tokens: args.answer_max_tokens,
+        answer_max_tokens: ans_max_tokens,
+        answer_thinking_level: ans_thinking,
         judge_provider: judge_cfg.provider.as_str().to_string(),
         judge_model: judge_cfg.model.clone(),
-        judge_max_tokens: args.judge_max_tokens,
+        judge_max_tokens,
+        judge_thinking_level: judge_thinking,
     };
 
     Ok((
@@ -337,16 +371,16 @@ fn build_qa_clients(args: &Args) -> Result<(HttpChatClient, HttpChatClient, QaSu
 #[allow(clippy::too_many_arguments)]
 fn resolve_chat_config(
     role: &str,
-    provider_raw: &str,
+    provider: ChatProvider,
     url_opt: Option<&str>,
     model: &str,
     explicit_key: Option<&str>,
     timeout_ms: u64,
     temperature: f32,
     max_tokens: Option<u32>,
+    thinking_level: Option<String>,
     max_retries: usize,
 ) -> Result<ChatClientConfig> {
-    let provider = ChatProvider::parse(provider_raw)?;
     let base_url = url_opt
         .map(str::trim)
         .filter(|u| !u.is_empty())
@@ -373,6 +407,7 @@ fn resolve_chat_config(
         timeout_ms,
         temperature,
         max_tokens,
+        thinking_level,
         max_retries,
     })
 }

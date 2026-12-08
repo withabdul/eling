@@ -48,7 +48,22 @@ pub(crate) struct ChatClientConfig {
     pub(crate) timeout_ms: u64,
     pub(crate) temperature: f32,
     pub(crate) max_tokens: Option<u32>,
+    pub(crate) thinking_level: Option<String>,
     pub(crate) max_retries: usize,
+}
+
+pub(crate) fn normalize_thinking_level(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = val.to_ascii_lowercase();
+    match lower.as_str() {
+        "default" => Ok(None),
+        "low" | "medium" | "high" | "xhigh" => Ok(Some(lower)),
+        other => Err(ElingError::InvalidInput(format!(
+            "unsupported thinking level: {other} (expected low, medium, high, or xhigh)"
+        ))),
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -174,17 +189,12 @@ impl HttpChatClient {
         ))
     }
 
-    fn complete_gemini(
-        &self,
-        system_prompt: &str,
-        user_prompt: &str,
-    ) -> Result<(String, TokenUsage)> {
-        let url = format!(
-            "{}/models/{}:generateContent",
-            self.config.base_url, self.config.model
-        );
-        let auth = non_empty_key(&self.config.api_key).map(|k| ("x-goog-api-key", k.to_string()));
-        let req_body = GeminiRequest {
+    pub(crate) fn build_gemini_request<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+    ) -> GeminiRequest<'a> {
+        GeminiRequest {
             system_instruction: GeminiInstruction {
                 parts: vec![GeminiTextPart {
                     text: system_prompt,
@@ -197,8 +207,26 @@ impl HttpChatClient {
             generation_config: GeminiGenerationConfig {
                 temperature: self.config.temperature,
                 max_output_tokens: self.config.max_tokens,
+                thinking_config: self.config.thinking_level.as_deref().map(|lvl| {
+                    GeminiThinkingConfig {
+                        thinking_level: lvl,
+                    }
+                }),
             },
-        };
+        }
+    }
+
+    fn complete_gemini(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+    ) -> Result<(String, TokenUsage)> {
+        let url = format!(
+            "{}/models/{}:generateContent",
+            self.config.base_url, self.config.model
+        );
+        let auth = non_empty_key(&self.config.api_key).map(|k| ("x-goog-api-key", k.to_string()));
+        let req_body = self.build_gemini_request(system_prompt, user_prompt);
         let raw = self.post_with_retry(&url, auth, &req_body)?;
         let parsed: GeminiResponse = serde_json::from_str(&raw)?;
         let mut content = String::new();
@@ -219,7 +247,9 @@ impl HttpChatClient {
             content,
             TokenUsage {
                 prompt_tokens: meta.prompt_token_count,
-                completion_tokens: meta.candidates_token_count,
+                completion_tokens: meta
+                    .candidates_token_count
+                    .saturating_add(meta.thoughts_token_count),
                 total_tokens: meta.total_token_count,
             },
         ))
@@ -300,10 +330,10 @@ struct OpenAiUsage {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct GeminiRequest<'a> {
+pub(crate) struct GeminiRequest<'a> {
     system_instruction: GeminiInstruction<'a>,
     contents: Vec<GeminiContent<'a>>,
-    generation_config: GeminiGenerationConfig,
+    generation_config: GeminiGenerationConfig<'a>,
 }
 
 #[derive(Serialize)]
@@ -324,10 +354,18 @@ struct GeminiTextPart<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct GeminiGenerationConfig {
+struct GeminiThinkingConfig<'a> {
+    thinking_level: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiGenerationConfig<'a> {
     temperature: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_output_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_config: Option<GeminiThinkingConfig<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -366,6 +404,8 @@ struct GeminiUsageMetadata {
     prompt_token_count: u64,
     #[serde(default)]
     candidates_token_count: u64,
+    #[serde(default)]
+    thoughts_token_count: u64,
     #[serde(default)]
     total_token_count: u64,
 }

@@ -6,11 +6,12 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use eling::core::error::Result;
 
 use crate::dataset::format_dims_tag;
+use crate::llm_client::{normalize_thinking_level, ChatProvider};
 use crate::metrics::{
     accumulate_receipt, finalize_by_type, BenchSummary, CaseReceipt, MetricAccumulator,
     MetricReport, QaSummaryConfig,
 };
-use crate::{ensure_parent_dir, Args};
+use crate::{ensure_parent_dir, resolve_max_tokens, Args};
 
 pub(crate) fn run_merge_receipts(args: &Args) -> Result<()> {
     let mut receipts: Vec<CaseReceipt> = Vec::new();
@@ -75,19 +76,27 @@ pub(crate) fn run_merge_receipts(args: &Args) -> Result<()> {
         .find_map(|r| r.qa.as_ref().map(|q| q.qa_top_k))
         .unwrap_or(args.qa_top_k);
     let (evaluation_type, qa_config) = if has_qa {
+        let ans_provider = ChatProvider::parse(&args.answer_provider)?;
+        let judge_provider = ChatProvider::parse(&args.judge_provider)?;
+        let ans_max_tokens = resolve_max_tokens(args.answer_max_tokens, ans_provider, false);
+        let judge_max_tokens = resolve_max_tokens(args.judge_max_tokens, judge_provider, true);
+        let ans_thinking = normalize_thinking_level(args.answer_thinking_level.as_deref())?;
+        let judge_thinking = normalize_thinking_level(args.judge_thinking_level.as_deref())?;
         (
             "e2e_qa".to_string(),
             Some(QaSummaryConfig {
                 mode: "merged_receipts".to_string(),
                 qa_top_k: detected_qa_top_k,
                 qa_max_context_chars: args.qa_max_context_chars,
-                answer_provider: args.answer_provider.clone(),
+                answer_provider: ans_provider.as_str().to_string(),
                 answer_model: args.answer_model.clone(),
                 answer_temperature: args.answer_temperature,
-                answer_max_tokens: args.answer_max_tokens,
-                judge_provider: args.judge_provider.clone(),
+                answer_max_tokens: ans_max_tokens,
+                answer_thinking_level: ans_thinking,
+                judge_provider: judge_provider.as_str().to_string(),
                 judge_model: args.judge_model.clone(),
-                judge_max_tokens: args.judge_max_tokens,
+                judge_max_tokens,
+                judge_thinking_level: judge_thinking,
             }),
         )
     } else {
@@ -234,8 +243,16 @@ fn render_e2e_markdown_summary(summary: &BenchSummary) -> String {
 
     let (ans_info, judge_info, qa_top_k_str, mode_str) = match summary.qa_config {
         Some(ref cfg) => (
-            format!("{}/{}", cfg.answer_provider, cfg.answer_model),
-            format!("{}/{}", cfg.judge_provider, cfg.judge_model),
+            format_model_with_thinking(
+                &cfg.answer_provider,
+                &cfg.answer_model,
+                cfg.answer_thinking_level.as_deref(),
+            ),
+            format_model_with_thinking(
+                &cfg.judge_provider,
+                &cfg.judge_model,
+                cfg.judge_thinking_level.as_deref(),
+            ),
             cfg.qa_top_k.to_string(),
             cfg.mode.as_str(),
         ),
@@ -363,4 +380,11 @@ fn write_e2e_metric_row(out: &mut String, label: &str, r: &MetricReport) {
         out,
         "| {label} | {n} | {qa_acc} | {cov5} | {cov10} | {all5} | {all10} | {avg_tok} |"
     );
+}
+
+fn format_model_with_thinking(provider: &str, model: &str, thinking: Option<&str>) -> String {
+    match thinking {
+        Some(lvl) => format!("{provider}/{model} (thinking={lvl})"),
+        None => format!("{provider}/{model}"),
+    }
 }

@@ -219,10 +219,16 @@ pub(crate) struct QaSummaryConfig {
     pub(crate) answer_provider: String,
     pub(crate) answer_model: String,
     pub(crate) answer_temperature: f32,
-    pub(crate) answer_max_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) answer_max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) answer_thinking_level: Option<String>,
     pub(crate) judge_provider: String,
     pub(crate) judge_model: String,
-    pub(crate) judge_max_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) judge_max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) judge_thinking_level: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

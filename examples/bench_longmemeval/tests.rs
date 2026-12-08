@@ -7,7 +7,10 @@ use eling::retrieval::render_context_blocks;
 
 use crate::dataset::{parse_longmem_date, truncate_utf8, LongMemCase, LongMemTurn};
 use crate::evaluate::{evaluate_replay_case, QaRunner};
-use crate::llm_client::{ChatClient, ChatCompletion, TokenUsage};
+use crate::llm_client::{
+    normalize_thinking_level, ChatClient, ChatClientConfig, ChatCompletion, ChatProvider,
+    HttpChatClient, TokenUsage,
+};
 use crate::metrics::{
     accumulate_receipt, finalize_by_type, score_retrieval, BenchSummary, CaseReceipt,
     MetricAccumulator, QaSummaryConfig,
@@ -16,6 +19,7 @@ use crate::qa::{
     build_judge_prompt, build_recall_from_receipt, parse_judge_verdict, slice_recall_for_qa,
 };
 use crate::report::render_markdown_summary;
+use crate::resolve_max_tokens;
 
 struct MockChatClient {
     responses: Mutex<Vec<String>>,
@@ -367,10 +371,12 @@ fn renders_e2e_and_retrieval_markdown_summaries() {
             answer_provider: "openai-compatible".to_string(),
             answer_model: "gpt-4o-mini".to_string(),
             answer_temperature: 0.0,
-            answer_max_tokens: 512,
+            answer_max_tokens: Some(512),
+            answer_thinking_level: None,
             judge_provider: "openai-compatible".to_string(),
             judge_model: "gpt-4o-2024-08-06".to_string(),
-            judge_max_tokens: 32,
+            judge_max_tokens: Some(32),
+            judge_thinking_level: None,
         }),
         all_cases: acc.finalize(),
         answerable_cases: acc.finalize(),
@@ -394,4 +400,82 @@ fn renders_e2e_and_retrieval_markdown_summaries() {
     let ret_md = render_markdown_summary(&ret_summary);
     assert!(ret_md.contains("LongMemEval Retrieval-Only Benchmark"));
     assert!(!ret_md.contains("QA Acc"));
+}
+
+#[test]
+fn normalizes_thinking_levels_and_resolves_provider_max_tokens() {
+    assert_eq!(normalize_thinking_level(None).unwrap(), None);
+    assert_eq!(normalize_thinking_level(Some("")).unwrap(), None);
+    assert_eq!(normalize_thinking_level(Some("default")).unwrap(), None);
+    assert_eq!(
+        normalize_thinking_level(Some("low")).unwrap().as_deref(),
+        Some("low")
+    );
+    assert_eq!(
+        normalize_thinking_level(Some(" HIGH ")).unwrap().as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        normalize_thinking_level(Some("xhigh")).unwrap().as_deref(),
+        Some("xhigh")
+    );
+    assert!(normalize_thinking_level(Some("ultra")).is_err());
+
+    assert_eq!(
+        resolve_max_tokens(None, ChatProvider::OpenAiCompatible, false),
+        Some(512)
+    );
+    assert_eq!(
+        resolve_max_tokens(None, ChatProvider::OpenAiCompatible, true),
+        Some(32)
+    );
+    assert_eq!(
+        resolve_max_tokens(None, ChatProvider::Gemini, false),
+        Some(4096)
+    );
+    assert_eq!(
+        resolve_max_tokens(None, ChatProvider::Gemini, true),
+        Some(1024)
+    );
+    assert_eq!(
+        resolve_max_tokens(Some(0), ChatProvider::Gemini, true),
+        None
+    );
+    assert_eq!(
+        resolve_max_tokens(Some(2048), ChatProvider::Gemini, true),
+        Some(2048)
+    );
+}
+
+#[test]
+fn serializes_gemini_thinking_config_only_when_set() {
+    let base_cfg = ChatClientConfig {
+        provider: ChatProvider::Gemini,
+        base_url: ChatProvider::Gemini.default_base_url().to_string(),
+        model: "gemini-4-hydrogen".to_string(),
+        api_key: Some("test-key".to_string()),
+        timeout_ms: 10_000,
+        temperature: 0.0,
+        max_tokens: Some(4096),
+        thinking_level: None,
+        max_retries: 0,
+    };
+    let without_thinking = HttpChatClient::new(base_cfg.clone());
+    let json_no_think =
+        serde_json::to_value(without_thinking.build_gemini_request("sys", "usr")).unwrap();
+    assert!(json_no_think["generationConfig"]
+        .get("thinkingConfig")
+        .is_none());
+    assert_eq!(json_no_think["generationConfig"]["maxOutputTokens"], 4096);
+
+    let with_thinking = HttpChatClient::new(ChatClientConfig {
+        thinking_level: Some("low".to_string()),
+        ..base_cfg
+    });
+    let json_think =
+        serde_json::to_value(with_thinking.build_gemini_request("sys", "usr")).unwrap();
+    assert_eq!(
+        json_think["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "low"
+    );
 }

@@ -46,6 +46,20 @@ on:
         description: Optional custom base URL for answer provider (empty = provider default)
         type: string
         default: ""
+      answer_thinking_level:
+        description: Gemini thinkingLevel for answer generation (default = provider default)
+        type: choice
+        default: default
+        options:
+          - default
+          - low
+          - medium
+          - high
+          - xhigh
+      answer_max_tokens:
+        description: Optional max output tokens override for answer model (empty = provider default, 0 = omit)
+        type: string
+        default: ""
       judge_provider:
         description: LLM provider for LongMemEval judge
         type: choice
@@ -59,6 +73,20 @@ on:
         default: gpt-4o-2024-08-06
       judge_url:
         description: Optional custom base URL for judge provider (empty = provider default)
+        type: string
+        default: ""
+      judge_thinking_level:
+        description: Gemini thinkingLevel for judge model (default = provider default)
+        type: choice
+        default: default
+        options:
+          - default
+          - low
+          - medium
+          - high
+          - xhigh
+      judge_max_tokens:
+        description: Optional max output tokens override for judge model (empty = provider default, 0 = omit)
         type: string
         default: ""
       llm_delay_ms:
@@ -296,9 +324,13 @@ jobs:
           ANSWER_PROVIDER: ${{ inputs.answer_provider }}
           ANSWER_MODEL: ${{ inputs.answer_model }}
           ANSWER_URL: ${{ inputs.answer_url }}
+          ANSWER_THINKING_LEVEL: ${{ inputs.answer_thinking_level }}
+          ANSWER_MAX_TOKENS: ${{ inputs.answer_max_tokens }}
           JUDGE_PROVIDER: ${{ inputs.judge_provider }}
           JUDGE_MODEL: ${{ inputs.judge_model }}
           JUDGE_URL: ${{ inputs.judge_url }}
+          JUDGE_THINKING_LEVEL: ${{ inputs.judge_thinking_level }}
+          JUDGE_MAX_TOKENS: ${{ inputs.judge_max_tokens }}
           LLM_DELAY_MS: ${{ inputs.llm_delay_ms }}
           BENCH_HF_MODEL: ${{ inputs.hf_model }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -327,8 +359,20 @@ jobs:
           if [ -n "$ANSWER_URL" ]; then
             QA_ARGS+=(--answer-url "$ANSWER_URL")
           fi
+          if [ "$ANSWER_THINKING_LEVEL" != "default" ] && [ -n "$ANSWER_THINKING_LEVEL" ]; then
+            QA_ARGS+=(--answer-thinking-level "$ANSWER_THINKING_LEVEL")
+          fi
+          if [ -n "$ANSWER_MAX_TOKENS" ]; then
+            QA_ARGS+=(--answer-max-tokens "$ANSWER_MAX_TOKENS")
+          fi
           if [ -n "$JUDGE_URL" ]; then
             QA_ARGS+=(--judge-url "$JUDGE_URL")
+          fi
+          if [ "$JUDGE_THINKING_LEVEL" != "default" ] && [ -n "$JUDGE_THINKING_LEVEL" ]; then
+            QA_ARGS+=(--judge-thinking-level "$JUDGE_THINKING_LEVEL")
+          fi
+          if [ -n "$JUDGE_MAX_TOKENS" ]; then
+            QA_ARGS+=(--judge-max-tokens "$JUDGE_MAX_TOKENS")
           fi
 
           case "$SOURCE_MODE" in
@@ -441,8 +485,12 @@ jobs:
           QA_MAX_CONTEXT_CHARS: ${{ inputs.qa_max_context_chars }}
           ANSWER_PROVIDER: ${{ inputs.answer_provider }}
           ANSWER_MODEL: ${{ inputs.answer_model }}
+          ANSWER_THINKING_LEVEL: ${{ inputs.answer_thinking_level }}
+          ANSWER_MAX_TOKENS: ${{ inputs.answer_max_tokens }}
           JUDGE_PROVIDER: ${{ inputs.judge_provider }}
           JUDGE_MODEL: ${{ inputs.judge_model }}
+          JUDGE_THINKING_LEVEL: ${{ inputs.judge_thinking_level }}
+          JUDGE_MAX_TOKENS: ${{ inputs.judge_max_tokens }}
         run: |
           set -euo pipefail
           chmod +x bin/bench_longmemeval
@@ -465,6 +513,20 @@ jobs:
               ;;
           esac
 
+          MERGE_EXTRA_ARGS=()
+          if [ "$ANSWER_THINKING_LEVEL" != "default" ] && [ -n "$ANSWER_THINKING_LEVEL" ]; then
+            MERGE_EXTRA_ARGS+=(--answer-thinking-level "$ANSWER_THINKING_LEVEL")
+          fi
+          if [ -n "$ANSWER_MAX_TOKENS" ]; then
+            MERGE_EXTRA_ARGS+=(--answer-max-tokens "$ANSWER_MAX_TOKENS")
+          fi
+          if [ "$JUDGE_THINKING_LEVEL" != "default" ] && [ -n "$JUDGE_THINKING_LEVEL" ]; then
+            MERGE_EXTRA_ARGS+=(--judge-thinking-level "$JUDGE_THINKING_LEVEL")
+          fi
+          if [ -n "$JUDGE_MAX_TOKENS" ]; then
+            MERGE_EXTRA_ARGS+=(--judge-max-tokens "$JUDGE_MAX_TOKENS")
+          fi
+
           ./bin/bench_longmemeval \
             --merge-receipts shard-receipts/e2e-shard-*.jsonl \
             "${EMBED_ARGS[@]}" \
@@ -474,6 +536,7 @@ jobs:
             --answer-model "$ANSWER_MODEL" \
             --judge-provider "$JUDGE_PROVIDER" \
             --judge-model "$JUDGE_MODEL" \
+            "${MERGE_EXTRA_ARGS[@]}" \
             --receipts-out bench-results/e2e-receipts.jsonl \
             --summary-json bench-results/e2e-summary.json \
             --summary-md bench-results/e2e-summary.md
@@ -489,8 +552,10 @@ jobs:
           QA_MAX_CONTEXT_CHARS: ${{ inputs.qa_max_context_chars }}
           ANSWER_PROVIDER: ${{ inputs.answer_provider }}
           ANSWER_MODEL: ${{ inputs.answer_model }}
+          ANSWER_THINKING_LEVEL: ${{ inputs.answer_thinking_level }}
           JUDGE_PROVIDER: ${{ inputs.judge_provider }}
           JUDGE_MODEL: ${{ inputs.judge_model }}
+          JUDGE_THINKING_LEVEL: ${{ inputs.judge_thinking_level }}
           LLM_DELAY_MS: ${{ inputs.llm_delay_ms }}
           BENCH_HF_MODEL: ${{ inputs.hf_model }}
         run: |
@@ -503,13 +568,20 @@ jobs:
           elif [ "$SOURCE_MODE" = "inline-hybrid" ]; then
             EXTRA_INPUT=", \`hf_model=${BENCH_HF_MODEL}\`"
           fi
+          THINK_INPUT=""
+          if [ "$ANSWER_THINKING_LEVEL" != "default" ] && [ -n "$ANSWER_THINKING_LEVEL" ]; then
+            THINK_INPUT="${THINK_INPUT}, \`answer_thinking_level=${ANSWER_THINKING_LEVEL}\`"
+          fi
+          if [ "$JUDGE_THINKING_LEVEL" != "default" ] && [ -n "$JUDGE_THINKING_LEVEL" ]; then
+            THINK_INPUT="${THINK_INPUT}, \`judge_thinking_level=${JUDGE_THINKING_LEVEL}\`"
+          fi
           {
             echo "# LongMemEval-S End-to-End QA Benchmark Results"
             echo ""
             echo "- **Date (UTC)**: \`$(date -u +"%Y-%m-%dT%H:%M:%SZ")\`"
             echo "- **Commit**: \`${GITHUB_SHA}\`"
             echo "- **Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "- **Inputs**: \`source_mode=${SOURCE_MODE}\`${EXTRA_INPUT}, \`limit=${BENCH_LIMIT}\`, \`shards=${BENCH_SHARDS}\`, \`qa_top_k=${QA_TOP_K}\`, \`qa_max_context_chars=${QA_MAX_CONTEXT_CHARS}\`, \`answer=${ANSWER_PROVIDER}/${ANSWER_MODEL}\`, \`judge=${JUDGE_PROVIDER}/${JUDGE_MODEL}\`, \`llm_delay_ms=${LLM_DELAY_MS}\`"
+            echo "- **Inputs**: \`source_mode=${SOURCE_MODE}\`${EXTRA_INPUT}, \`limit=${BENCH_LIMIT}\`, \`shards=${BENCH_SHARDS}\`, \`qa_top_k=${QA_TOP_K}\`, \`qa_max_context_chars=${QA_MAX_CONTEXT_CHARS}\`, \`answer=${ANSWER_PROVIDER}/${ANSWER_MODEL}\`, \`judge=${JUDGE_PROVIDER}/${JUDGE_MODEL}\`${THINK_INPUT}, \`llm_delay_ms=${LLM_DELAY_MS}\`"
             echo ""
           } > "$REPORT"
 

@@ -152,7 +152,7 @@ export OPENAI_API_KEY="sk-..."
 ```
 
 ```bash
-# Replay with native Gemini provider and inter-request delay; use --e2e for inline retrieval + QA
+# Replay with native Gemini provider (e.g. gemini-4-hydrogen) and thinkingLevel; use --e2e for inline retrieval + QA
 export GEMINI_API_KEY="..."
 
 ./target/release/examples/bench_longmemeval \
@@ -161,9 +161,11 @@ export GEMINI_API_KEY="..."
   --limit 500 \
   --qa-top-k 10 \
   --answer-provider gemini \
-  --answer-model gemini-2.5-flash \
+  --answer-model gemini-4-hydrogen \
+  --answer-thinking-level low \
   --judge-provider gemini \
-  --judge-model gemini-2.5-pro \
+  --judge-model gemini-4-hydrogen \
+  --judge-thinking-level low \
   --llm-delay-ms 200 \
   --receipts-out e2e-receipts.jsonl \
   --summary-json e2e-summary.json \
@@ -173,8 +175,9 @@ export GEMINI_API_KEY="..."
 
 - Pass `--e2e` with `--embed-provider none` (FTS5-only) or `--embed-provider openai-compatible --embed-url http://127.0.0.1:8080/v1 --embed-model embeddinggemma-2 --embed-cache ...` (hybrid) instead of `--from-receipts` to run retrieval and QA in one pass.
 - Use `--resume` to skip `question_id` entries already written to `--receipts-out`, and `--answer-url` / `--judge-url` to target custom endpoints.
+- Gemini defaults to safe `maxOutputTokens` (`4096` for answerer, `1024` for judge) so reasoning tokens do not starve final answers; override with `--answer-max-tokens` / `--judge-max-tokens` (`0` omits the field), and set `--answer-thinking-level` / `--judge-thinking-level` (`low` | `medium` | `high` | `xhigh`).
 
-Trigger [`.github/workflows/e2e-benchmark.yml`](../.github/workflows/e2e-benchmark.yml) via `workflow_dispatch` with `source_mode` (`replay` | `inline-fts` | `inline-hybrid`), `source_receipts`, `limit`, `shards` (`1..20`), `qa_top_k`, `qa_max_context_chars`, `answer_*` / `judge_*`, `llm_delay_ms`, `hf_model`, and `save_to_docs` (commits `E2E_RESULTS.md`, `e2e-summary.json`, and `e2e-receipts.jsonl` only). The workflow reads these repository secrets:
+Trigger [`.github/workflows/e2e-benchmark.yml`](../.github/workflows/e2e-benchmark.yml) via `workflow_dispatch` with `source_mode` (`replay` | `inline-fts` | `inline-hybrid`), `source_receipts`, `limit`, `shards` (`1..20`), `qa_top_k`, `qa_max_context_chars`, `answer_*` / `judge_*` (including `*_thinking_level` and `*_max_tokens`), `llm_delay_ms`, `hf_model`, and `save_to_docs` (commits `E2E_RESULTS.md`, `e2e-summary.json`, and `e2e-receipts.jsonl` only). The workflow reads these repository secrets:
 - `OPENAI_API_KEY`: default key when `answer_provider` or `judge_provider` is `openai-compatible` (with empty custom URL)
 - `GEMINI_API_KEY`: default key when `answer_provider` or `judge_provider` is `gemini` (with empty custom URL)
 - `ELING_BENCH_ANSWER_API_KEY` / `ELING_BENCH_JUDGE_API_KEY`: optional per-role overrides that take precedence over `OPENAI_API_KEY` and `GEMINI_API_KEY`
