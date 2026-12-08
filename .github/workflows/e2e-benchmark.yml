@@ -93,6 +93,10 @@ on:
         description: Delay in milliseconds between LLM requests per shard
         type: string
         default: "0"
+      llm_max_retries:
+        description: Max retries per LLM request on HTTP 429/5xx or transport errors
+        type: string
+        default: "8"
       hf_model:
         description: HuggingFace GGUF model spec for llama-server (used only when source_mode is inline-hybrid)
         type: string
@@ -332,6 +336,7 @@ jobs:
           JUDGE_THINKING_LEVEL: ${{ inputs.judge_thinking_level }}
           JUDGE_MAX_TOKENS: ${{ inputs.judge_max_tokens }}
           LLM_DELAY_MS: ${{ inputs.llm_delay_ms }}
+          LLM_MAX_RETRIES: ${{ inputs.llm_max_retries }}
           BENCH_HF_MODEL: ${{ inputs.hf_model }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -354,6 +359,7 @@ jobs:
             --judge-provider "$JUDGE_PROVIDER"
             --judge-model "$JUDGE_MODEL"
             --llm-delay-ms "$LLM_DELAY_MS"
+            --llm-max-retries "$LLM_MAX_RETRIES"
             --receipts-out "shard-out/e2e-shard-${BENCH_SHARD_INDEX}.jsonl"
           )
           if [ -n "$ANSWER_URL" ]; then
@@ -557,6 +563,7 @@ jobs:
           JUDGE_MODEL: ${{ inputs.judge_model }}
           JUDGE_THINKING_LEVEL: ${{ inputs.judge_thinking_level }}
           LLM_DELAY_MS: ${{ inputs.llm_delay_ms }}
+          LLM_MAX_RETRIES: ${{ inputs.llm_max_retries }}
           BENCH_HF_MODEL: ${{ inputs.hf_model }}
         run: |
           set -euo pipefail

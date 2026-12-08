@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
@@ -114,9 +114,14 @@ impl HttpChatClient {
             if let Some((name, ref val)) = auth_header {
                 req = req.header(name, val);
             }
-            match req.send_json(body) {
+            let (status_opt, retry_after_opt) = match req.send_json(body) {
                 Ok(mut resp) => {
                     let status = resp.status().as_u16();
+                    let retry_after = resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| parse_retry_after_ms(Some(s)));
                     let text = resp.body_mut().read_to_string().map_err(|e| {
                         ElingError::Http(format!("failed reading response body: {e}"))
                     })?;
@@ -135,13 +140,28 @@ impl HttpChatClient {
                         return Err(ElingError::Http(msg));
                     }
                     last_err = msg;
+                    (Some(status), retry_after)
                 }
                 Err(err) => {
                     last_err = format!("{} transport error: {err}", self.config.provider.as_str());
+                    (None, None)
                 }
-            }
+            };
             if attempt < self.config.max_retries {
-                std::thread::sleep(Duration::from_millis(backoff_ms(attempt)));
+                let sleep_ms = backoff_ms_for_status(
+                    status_opt,
+                    attempt,
+                    retry_after_opt,
+                    clock_jitter_ms(attempt),
+                );
+                eprintln!(
+                    "[llm retry {}/{}] {} (sleeping {}ms)",
+                    attempt + 1,
+                    self.config.max_retries,
+                    last_err,
+                    sleep_ms
+                );
+                std::thread::sleep(Duration::from_millis(sleep_ms));
             }
         }
         Err(ElingError::Http(last_err))
@@ -277,6 +297,44 @@ fn non_empty_key(key: &Option<String>) -> Option<&str> {
 
 fn is_retryable_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+pub(crate) fn parse_retry_after_ms(header: Option<&str>) -> Option<u64> {
+    let trimmed = header.map(str::trim).filter(|s| !s.is_empty())?;
+    if let Ok(secs) = trimmed.parse::<u64>() {
+        return Some(secs.saturating_mul(1_000).clamp(500, 120_000));
+    }
+    let secs_f = trimmed.parse::<f64>().ok()?;
+    if !secs_f.is_finite() || secs_f < 0.0 {
+        return None;
+    }
+    let ms = (secs_f * 1_000.0).ceil() as u64;
+    Some(ms.clamp(500, 120_000))
+}
+
+pub(crate) fn backoff_ms_for_status(
+    status: Option<u16>,
+    attempt: usize,
+    retry_after_ms: Option<u64>,
+    jitter_ms: u64,
+) -> u64 {
+    if status == Some(429) {
+        let base = retry_after_ms.unwrap_or_else(|| {
+            let factor = 1u64.checked_shl(attempt.min(6) as u32).unwrap_or(64);
+            2_000u64.saturating_mul(factor).min(60_000)
+        });
+        return base.saturating_add(jitter_ms.min(1_500)).min(120_000);
+    }
+    backoff_ms(attempt).saturating_add(jitter_ms.min(500))
+}
+
+fn clock_jitter_ms(attempt: usize) -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let mix = nanos ^ (attempt as u64).saturating_add(1).saturating_mul(313);
+    mix % 1_000
 }
 
 fn backoff_ms(attempt: usize) -> u64 {

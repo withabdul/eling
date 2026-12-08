@@ -164,7 +164,7 @@ pub(crate) struct Args {
     #[arg(long, env = "ELING_BENCH_JUDGE_THINKING_LEVEL")]
     pub(crate) judge_thinking_level: Option<String>,
 
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = 8)]
     pub(crate) llm_max_retries: usize,
 
     #[arg(long, default_value_t = 0)]

@@ -8,8 +8,8 @@ use eling::retrieval::render_context_blocks;
 use crate::dataset::{parse_longmem_date, truncate_utf8, LongMemCase, LongMemTurn};
 use crate::evaluate::{evaluate_replay_case, QaRunner};
 use crate::llm_client::{
-    normalize_thinking_level, ChatClient, ChatClientConfig, ChatCompletion, ChatProvider,
-    HttpChatClient, TokenUsage,
+    backoff_ms_for_status, normalize_thinking_level, parse_retry_after_ms, ChatClient,
+    ChatClientConfig, ChatCompletion, ChatProvider, HttpChatClient, TokenUsage,
 };
 use crate::metrics::{
     accumulate_receipt, finalize_by_type, score_retrieval, BenchSummary, CaseReceipt,
@@ -478,4 +478,20 @@ fn serializes_gemini_thinking_config_only_when_set() {
         json_think["generationConfig"]["thinkingConfig"]["thinkingLevel"],
         "low"
     );
+}
+
+#[test]
+fn parses_retry_after_and_computes_429_backoff() {
+    assert_eq!(parse_retry_after_ms(None), None);
+    assert_eq!(parse_retry_after_ms(Some("")), None);
+    assert_eq!(parse_retry_after_ms(Some("invalid")), None);
+    assert_eq!(parse_retry_after_ms(Some("5")), Some(5_000));
+    assert_eq!(parse_retry_after_ms(Some("1.5")), Some(1_500));
+    assert_eq!(parse_retry_after_ms(Some("0")), Some(500));
+    assert_eq!(parse_retry_after_ms(Some("999")), Some(120_000));
+
+    assert_eq!(backoff_ms_for_status(Some(429), 0, Some(5_000), 250), 5_250);
+    assert_eq!(backoff_ms_for_status(Some(429), 0, None, 200), 2_200);
+    assert_eq!(backoff_ms_for_status(Some(429), 5, None, 0), 60_000);
+    assert_eq!(backoff_ms_for_status(Some(503), 5, None, 250), 30_250);
 }
