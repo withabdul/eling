@@ -295,15 +295,20 @@ pub(crate) fn resolve_max_tokens(
     explicit: Option<u32>,
     provider: ChatProvider,
     is_judge: bool,
+    thinking_enabled: bool,
 ) -> Option<u32> {
     match explicit {
         Some(0) => None,
         Some(n) => Some(n),
-        None => match (provider, is_judge) {
-            (ChatProvider::OpenAiCompatible, false) => Some(512),
-            (ChatProvider::OpenAiCompatible, true) => Some(32),
-            (ChatProvider::Gemini, false) => Some(4096),
-            (ChatProvider::Gemini, true) => Some(1024),
+        None => match (provider, is_judge, thinking_enabled) {
+            (ChatProvider::Gemini, false, _) | (ChatProvider::OpenAiCompatible, false, true) => {
+                Some(4096)
+            }
+            (ChatProvider::Gemini, true, _) | (ChatProvider::OpenAiCompatible, true, true) => {
+                Some(1024)
+            }
+            (ChatProvider::OpenAiCompatible, false, false) => Some(512),
+            (ChatProvider::OpenAiCompatible, true, false) => Some(32),
         },
     }
 }
@@ -311,10 +316,18 @@ pub(crate) fn resolve_max_tokens(
 fn build_qa_clients(args: &Args) -> Result<(HttpChatClient, HttpChatClient, QaSummaryConfig)> {
     let ans_provider = ChatProvider::parse(&args.answer_provider)?;
     let judge_provider = ChatProvider::parse(&args.judge_provider)?;
-    let ans_max_tokens = resolve_max_tokens(args.answer_max_tokens, ans_provider, false);
-    let judge_max_tokens = resolve_max_tokens(args.judge_max_tokens, judge_provider, true);
     let ans_thinking = normalize_thinking_level(args.answer_thinking_level.as_deref())?;
     let judge_thinking = normalize_thinking_level(args.judge_thinking_level.as_deref())?;
+    let ans_thinking_on = ans_thinking.as_deref().is_some_and(|lvl| lvl != "none");
+    let judge_thinking_on = judge_thinking.as_deref().is_some_and(|lvl| lvl != "none");
+    let ans_max_tokens =
+        resolve_max_tokens(args.answer_max_tokens, ans_provider, false, ans_thinking_on);
+    let judge_max_tokens = resolve_max_tokens(
+        args.judge_max_tokens,
+        judge_provider,
+        true,
+        judge_thinking_on,
+    );
 
     let ans_cfg = resolve_chat_config(
         "answer",

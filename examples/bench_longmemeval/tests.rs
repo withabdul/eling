@@ -408,6 +408,10 @@ fn normalizes_thinking_levels_and_resolves_provider_max_tokens() {
     assert_eq!(normalize_thinking_level(Some("")).unwrap(), None);
     assert_eq!(normalize_thinking_level(Some("default")).unwrap(), None);
     assert_eq!(
+        normalize_thinking_level(Some("none")).unwrap().as_deref(),
+        Some("none")
+    );
+    assert_eq!(
         normalize_thinking_level(Some("low")).unwrap().as_deref(),
         Some("low")
     );
@@ -419,30 +423,42 @@ fn normalizes_thinking_levels_and_resolves_provider_max_tokens() {
         normalize_thinking_level(Some("xhigh")).unwrap().as_deref(),
         Some("xhigh")
     );
+    assert_eq!(
+        normalize_thinking_level(Some("max")).unwrap().as_deref(),
+        Some("max")
+    );
     assert!(normalize_thinking_level(Some("ultra")).is_err());
 
     assert_eq!(
-        resolve_max_tokens(None, ChatProvider::OpenAiCompatible, false),
+        resolve_max_tokens(None, ChatProvider::OpenAiCompatible, false, false),
         Some(512)
     );
     assert_eq!(
-        resolve_max_tokens(None, ChatProvider::OpenAiCompatible, true),
+        resolve_max_tokens(None, ChatProvider::OpenAiCompatible, true, false),
         Some(32)
     );
     assert_eq!(
-        resolve_max_tokens(None, ChatProvider::Gemini, false),
+        resolve_max_tokens(None, ChatProvider::OpenAiCompatible, false, true),
         Some(4096)
     );
     assert_eq!(
-        resolve_max_tokens(None, ChatProvider::Gemini, true),
+        resolve_max_tokens(None, ChatProvider::OpenAiCompatible, true, true),
         Some(1024)
     );
     assert_eq!(
-        resolve_max_tokens(Some(0), ChatProvider::Gemini, true),
+        resolve_max_tokens(None, ChatProvider::Gemini, false, false),
+        Some(4096)
+    );
+    assert_eq!(
+        resolve_max_tokens(None, ChatProvider::Gemini, true, false),
+        Some(1024)
+    );
+    assert_eq!(
+        resolve_max_tokens(Some(0), ChatProvider::Gemini, true, true),
         None
     );
     assert_eq!(
-        resolve_max_tokens(Some(2048), ChatProvider::Gemini, true),
+        resolve_max_tokens(Some(2048), ChatProvider::Gemini, true, true),
         Some(2048)
     );
 }
@@ -478,6 +494,33 @@ fn serializes_gemini_thinking_config_only_when_set() {
         json_think["generationConfig"]["thinkingConfig"]["thinkingLevel"],
         "low"
     );
+}
+
+#[test]
+fn serializes_openai_reasoning_effort_only_when_set() {
+    let base_cfg = ChatClientConfig {
+        provider: ChatProvider::OpenAiCompatible,
+        base_url: "https://oni.lio.id/v1".to_string(),
+        model: "deepseek-v4.1-flash-eoy-holiday".to_string(),
+        api_key: Some("test-key".to_string()),
+        timeout_ms: 10_000,
+        temperature: 0.0,
+        max_tokens: None,
+        thinking_level: None,
+        max_retries: 0,
+    };
+    let without_effort = HttpChatClient::new(base_cfg.clone());
+    let json_no_effort =
+        serde_json::to_value(without_effort.build_openai_request("sys", "usr")).unwrap();
+    assert!(json_no_effort.get("reasoning_effort").is_none());
+    assert!(json_no_effort.get("max_tokens").is_none());
+
+    let with_effort = HttpChatClient::new(ChatClientConfig {
+        thinking_level: Some("medium".to_string()),
+        ..base_cfg
+    });
+    let json_effort = serde_json::to_value(with_effort.build_openai_request("sys", "usr")).unwrap();
+    assert_eq!(json_effort["reasoning_effort"], "medium");
 }
 
 #[test]

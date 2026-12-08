@@ -47,15 +47,17 @@ on:
         type: string
         default: ""
       answer_thinking_level:
-        description: Gemini thinkingLevel for answer generation (default = provider default)
+        description: Gemini thinkingLevel or OpenAI-compatible reasoning_effort for answer generation (default = provider default)
         type: choice
         default: default
         options:
           - default
+          - none
           - low
           - medium
           - high
           - xhigh
+          - max
       answer_max_tokens:
         description: Optional max output tokens override for answer model (empty = provider default, 0 = omit)
         type: string
@@ -76,15 +78,17 @@ on:
         type: string
         default: ""
       judge_thinking_level:
-        description: Gemini thinkingLevel for judge model (default = provider default)
+        description: Gemini thinkingLevel or OpenAI-compatible reasoning_effort for judge model (default = provider default)
         type: choice
         default: default
         options:
           - default
+          - none
           - low
           - medium
           - high
           - xhigh
+          - max
       judge_max_tokens:
         description: Optional max output tokens override for judge model (empty = provider default, 0 = omit)
         type: string

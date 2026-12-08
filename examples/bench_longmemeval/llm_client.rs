@@ -59,9 +59,9 @@ pub(crate) fn normalize_thinking_level(raw: Option<&str>) -> Result<Option<Strin
     let lower = val.to_ascii_lowercase();
     match lower.as_str() {
         "default" => Ok(None),
-        "low" | "medium" | "high" | "xhigh" => Ok(Some(lower)),
+        "none" | "low" | "medium" | "high" | "xhigh" | "max" => Ok(Some(lower)),
         other => Err(ElingError::InvalidInput(format!(
-            "unsupported thinking level: {other} (expected low, medium, high, or xhigh)"
+            "unsupported thinking level: {other} (expected none, low, medium, high, xhigh, or max)"
         ))),
     }
 }
@@ -167,18 +167,16 @@ impl HttpChatClient {
         Err(ElingError::Http(last_err))
     }
 
-    fn complete_openai(
-        &self,
-        system_prompt: &str,
-        user_prompt: &str,
-    ) -> Result<(String, TokenUsage)> {
-        let url = format!("{}/chat/completions", self.config.base_url);
-        let auth =
-            non_empty_key(&self.config.api_key).map(|k| ("Authorization", format!("Bearer {k}")));
-        let req_body = OpenAiRequest {
+    pub(crate) fn build_openai_request<'a>(
+        &'a self,
+        system_prompt: &'a str,
+        user_prompt: &'a str,
+    ) -> OpenAiRequest<'a> {
+        OpenAiRequest {
             model: &self.config.model,
             temperature: self.config.temperature,
             max_tokens: self.config.max_tokens,
+            reasoning_effort: self.config.thinking_level.as_deref(),
             messages: vec![
                 OpenAiMessage {
                     role: "system",
@@ -189,7 +187,18 @@ impl HttpChatClient {
                     content: user_prompt,
                 },
             ],
-        };
+        }
+    }
+
+    fn complete_openai(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+    ) -> Result<(String, TokenUsage)> {
+        let url = format!("{}/chat/completions", self.config.base_url);
+        let auth =
+            non_empty_key(&self.config.api_key).map(|k| ("Authorization", format!("Bearer {k}")));
+        let req_body = self.build_openai_request(system_prompt, user_prompt);
         let raw = self.post_with_retry(&url, auth, &req_body)?;
         let parsed: OpenAiResponse = serde_json::from_str(&raw)?;
         let content = parsed
@@ -343,11 +352,13 @@ fn backoff_ms(attempt: usize) -> u64 {
 }
 
 #[derive(Serialize)]
-struct OpenAiRequest<'a> {
+pub(crate) struct OpenAiRequest<'a> {
     model: &'a str,
     temperature: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
     messages: Vec<OpenAiMessage<'a>>,
 }
 

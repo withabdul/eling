@@ -78,10 +78,18 @@ pub(crate) fn run_merge_receipts(args: &Args) -> Result<()> {
     let (evaluation_type, qa_config) = if has_qa {
         let ans_provider = ChatProvider::parse(&args.answer_provider)?;
         let judge_provider = ChatProvider::parse(&args.judge_provider)?;
-        let ans_max_tokens = resolve_max_tokens(args.answer_max_tokens, ans_provider, false);
-        let judge_max_tokens = resolve_max_tokens(args.judge_max_tokens, judge_provider, true);
         let ans_thinking = normalize_thinking_level(args.answer_thinking_level.as_deref())?;
         let judge_thinking = normalize_thinking_level(args.judge_thinking_level.as_deref())?;
+        let ans_thinking_on = ans_thinking.as_deref().is_some_and(|lvl| lvl != "none");
+        let judge_thinking_on = judge_thinking.as_deref().is_some_and(|lvl| lvl != "none");
+        let ans_max_tokens =
+            resolve_max_tokens(args.answer_max_tokens, ans_provider, false, ans_thinking_on);
+        let judge_max_tokens = resolve_max_tokens(
+            args.judge_max_tokens,
+            judge_provider,
+            true,
+            judge_thinking_on,
+        );
         (
             "e2e_qa".to_string(),
             Some(QaSummaryConfig {
