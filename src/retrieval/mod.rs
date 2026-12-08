@@ -36,11 +36,21 @@ pub use temporal::{parse_temporal_intent, temporal_alignment_score, TemporalInte
 pub struct HybridRetriever<'a> {
     pub(super) store: &'a MemoryStore,
     pub(super) embedder: &'a dyn Embedder,
+    pub(super) enable_facets: bool,
 }
 
 impl<'a> HybridRetriever<'a> {
     pub fn new(store: &'a MemoryStore, embedder: &'a dyn Embedder) -> Self {
-        Self { store, embedder }
+        Self {
+            store,
+            embedder,
+            enable_facets: true,
+        }
+    }
+
+    pub fn with_facets(mut self, enabled: bool) -> Self {
+        self.enable_facets = enabled;
+        self
     }
 
     pub fn recall(&self, query: &RecallQuery) -> Result<RecallResult> {

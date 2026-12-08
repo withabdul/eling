@@ -359,6 +359,7 @@ fn renders_e2e_and_retrieval_markdown_summaries() {
         embed_model: "none".to_string(),
         embed_dims: None,
         sleep_enabled: false,
+        facets_enabled: true,
         top_k: 50,
         total_cases: 1,
         elapsed_secs: 1.0,

@@ -134,17 +134,19 @@ impl<'a> HybridRetriever<'a> {
             }
         }
 
-        let facets = extract_query_facets(&query.text);
-        if !facets.is_empty() {
-            let facet_vec_index = vec_index.as_ref().filter(|_| has_dense);
-            self.accumulate_facet_signals(
-                &facets,
-                scopes,
-                candidate_pool,
-                facet_vec_index,
-                prefer_user_chunks,
-                &mut signals,
-            )?;
+        if self.enable_facets {
+            let facets = extract_query_facets(&query.text);
+            if !facets.is_empty() {
+                let facet_vec_index = vec_index.as_ref().filter(|_| has_dense);
+                self.accumulate_facet_signals(
+                    &facets,
+                    scopes,
+                    candidate_pool,
+                    facet_vec_index,
+                    prefer_user_chunks,
+                    &mut signals,
+                )?;
+            }
         }
 
         Ok(GatheredSignals {

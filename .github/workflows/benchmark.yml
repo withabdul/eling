@@ -31,6 +31,10 @@ on:
         description: Run heuristic SleepConsolidator before retrieval
         type: boolean
         default: false
+      disable_facets:
+        description: Disable query facet decomposition (ablation study)
+        type: boolean
+        default: false
       save_to_docs:
         description: Commit benchmark results and receipts to docs/benchmarks/longmemeval/
         type: boolean
@@ -152,12 +156,16 @@ jobs:
         env:
           BENCH_LIMIT: ${{ inputs.limit }}
           BENCH_SLEEP: ${{ inputs.run_sleep }}
+          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
         run: |
           set -euo pipefail
           chmod +x bin/bench_longmemeval
           EXTRA_ARGS=()
           if [ "$BENCH_SLEEP" = "true" ]; then
             EXTRA_ARGS+=(--sleep)
+          fi
+          if [ "$BENCH_DISABLE_FACETS" = "true" ]; then
+            EXTRA_ARGS+=(--no-facets)
           fi
           ./bin/bench_longmemeval \
             --dataset .bench-cache/datasets/longmemeval_s_cleaned.json \
@@ -254,6 +262,7 @@ jobs:
           BENCH_HF_MODEL: ${{ inputs.hf_model }}
           BENCH_EMBED_DIMS: ${{ inputs.embed_dims }}
           BENCH_SLEEP: ${{ inputs.run_sleep }}
+          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
         run: |
           set -euo pipefail
           chmod +x bin/bench_longmemeval
@@ -307,6 +316,9 @@ jobs:
           fi
           if [ "$BENCH_SLEEP" = "true" ]; then
             EXTRA_ARGS+=(--sleep)
+          fi
+          if [ "$BENCH_DISABLE_FACETS" = "true" ]; then
+            EXTRA_ARGS+=(--no-facets)
           fi
 
           ./bin/bench_longmemeval \
@@ -383,6 +395,7 @@ jobs:
         env:
           BENCH_EMBED_DIMS: ${{ inputs.embed_dims }}
           BENCH_SLEEP: ${{ inputs.run_sleep }}
+          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
         run: |
           set -euo pipefail
           chmod +x bin/bench_longmemeval
@@ -393,6 +406,9 @@ jobs:
           fi
           if [ "$BENCH_SLEEP" = "true" ]; then
             EXTRA_ARGS+=(--sleep)
+          fi
+          if [ "$BENCH_DISABLE_FACETS" = "true" ]; then
+            EXTRA_ARGS+=(--no-facets)
           fi
           ./bin/bench_longmemeval \
             --merge-receipts shard-receipts/hybrid-shard-*.jsonl \
@@ -412,19 +428,49 @@ jobs:
           BENCH_HF_MODEL: ${{ inputs.hf_model }}
           BENCH_EMBED_DIMS: ${{ inputs.embed_dims }}
           BENCH_SLEEP: ${{ inputs.run_sleep }}
+          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
         run: |
           set -euo pipefail
           mkdir -p bench-results
           REPORT="bench-results/RESULTS.md"
+          TITLE="# LongMemEval-S Retrieval Benchmark Results"
+          if [ "$BENCH_DISABLE_FACETS" = "true" ]; then
+            TITLE="# LongMemEval-S Retrieval Ablation Results (Facets Disabled)"
+          fi
           {
-            echo "# LongMemEval-S Retrieval Benchmark Results"
+            echo "$TITLE"
             echo ""
             echo "- **Date (UTC)**: \`$(date -u +"%Y-%m-%dT%H:%M:%SZ")\`"
             echo "- **Commit**: \`${GITHUB_SHA}\`"
             echo "- **Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "- **Inputs**: \`mode=${BENCH_MODE}\`, \`limit=${BENCH_LIMIT}\`, \`shards=${BENCH_SHARDS}\`, \`hf_model=${BENCH_HF_MODEL}\`, \`embed_dims=${BENCH_EMBED_DIMS:-full}\`, \`run_sleep=${BENCH_SLEEP}\`"
+            echo "- **Inputs**: \`mode=${BENCH_MODE}\`, \`limit=${BENCH_LIMIT}\`, \`shards=${BENCH_SHARDS}\`, \`hf_model=${BENCH_HF_MODEL}\`, \`embed_dims=${BENCH_EMBED_DIMS:-full}\`, \`run_sleep=${BENCH_SLEEP}\`, \`disable_facets=${BENCH_DISABLE_FACETS}\`"
             echo ""
           } > "$REPORT"
+
+          if [ "$BENCH_DISABLE_FACETS" = "true" ]; then
+            BASE_DIR="docs/benchmarks/longmemeval/receipts"
+            if [ -f "$BASE_DIR/fts-only-summary.json" ] || [ -f "$BASE_DIR/hybrid-summary.json" ]; then
+              {
+                echo "## Facets Ablation vs Committed Baseline (N=${BENCH_LIMIT})"
+                echo ""
+                echo "| Config | R@5 (cov@5) | R@10 (cov@10) | any@5 | any@10 | NDCG@5 | all@5 | all@10 | misses@50 |"
+                echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|"
+                if [ -f bench-results/fts-only-summary.json ]; then
+                  if [ -f "$BASE_DIR/fts-only-summary.json" ]; then
+                    jq -r '"| FTS5-only (facets ON — baseline) | \(.all_cases.coverage_5 * 1000 | round / 1000) | \(.all_cases.coverage_10 * 1000 | round / 1000) | \(.all_cases.recall_any_5 * 1000 | round / 1000) | \(.all_cases.recall_any_10 * 1000 | round / 1000) | \(.all_cases.ndcg_5 * 1000 | round / 1000) | \(.all_cases.strict_all_5 * 1000 | round / 1000) | \(.all_cases.strict_all_10 * 1000 | round / 1000) | \(.all_cases.misses_at_50) |"' "$BASE_DIR/fts-only-summary.json"
+                  fi
+                  jq -r '"| FTS5-only (facets OFF) | \(.all_cases.coverage_5 * 1000 | round / 1000) | \(.all_cases.coverage_10 * 1000 | round / 1000) | \(.all_cases.recall_any_5 * 1000 | round / 1000) | \(.all_cases.recall_any_10 * 1000 | round / 1000) | \(.all_cases.ndcg_5 * 1000 | round / 1000) | \(.all_cases.strict_all_5 * 1000 | round / 1000) | \(.all_cases.strict_all_10 * 1000 | round / 1000) | \(.all_cases.misses_at_50) |"' bench-results/fts-only-summary.json
+                fi
+                if [ -f bench-results/hybrid-summary.json ]; then
+                  if [ -f "$BASE_DIR/hybrid-summary.json" ]; then
+                    jq -r '"| Hybrid `\(.embed_model)` (facets ON — baseline) | \(.all_cases.coverage_5 * 1000 | round / 1000) | \(.all_cases.coverage_10 * 1000 | round / 1000) | \(.all_cases.recall_any_5 * 1000 | round / 1000) | \(.all_cases.recall_any_10 * 1000 | round / 1000) | \(.all_cases.ndcg_5 * 1000 | round / 1000) | \(.all_cases.strict_all_5 * 1000 | round / 1000) | \(.all_cases.strict_all_10 * 1000 | round / 1000) | \(.all_cases.misses_at_50) |"' "$BASE_DIR/hybrid-summary.json"
+                  fi
+                  jq -r '"| Hybrid `\(.embed_model)` (facets OFF) | \(.all_cases.coverage_5 * 1000 | round / 1000) | \(.all_cases.coverage_10 * 1000 | round / 1000) | \(.all_cases.recall_any_5 * 1000 | round / 1000) | \(.all_cases.recall_any_10 * 1000 | round / 1000) | \(.all_cases.ndcg_5 * 1000 | round / 1000) | \(.all_cases.strict_all_5 * 1000 | round / 1000) | \(.all_cases.strict_all_10 * 1000 | round / 1000) | \(.all_cases.misses_at_50) |"' bench-results/hybrid-summary.json
+                fi
+                echo ""
+              } >> "$REPORT"
+            fi
+          fi
 
           if [ -f bench-results/fts-only-summary.json ] && [ -f bench-results/hybrid-summary.json ]; then
             {
@@ -453,16 +499,29 @@ jobs:
         env:
           BENCH_MODE: ${{ inputs.mode }}
           BENCH_LIMIT: ${{ inputs.limit }}
+          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
         run: |
           set -euo pipefail
           DEST="docs/benchmarks/longmemeval"
-          mkdir -p "$DEST/receipts"
-          cp bench-results/RESULTS.md "$DEST/RESULTS.md"
-          for f in fts-only-summary.json hybrid-summary.json fts-only-receipts.jsonl hybrid-receipts.jsonl; do
-            if [ -f "bench-results/$f" ]; then
-              cp "bench-results/$f" "$DEST/receipts/$f"
-            fi
-          done
+          if [ "$BENCH_DISABLE_FACETS" = "true" ]; then
+            mkdir -p "$DEST/receipts/no-facets"
+            cp bench-results/RESULTS.md "$DEST/ABLATION_NO_FACETS.md"
+            for f in fts-only-summary.json hybrid-summary.json fts-only-receipts.jsonl hybrid-receipts.jsonl; do
+              if [ -f "bench-results/$f" ]; then
+                cp "bench-results/$f" "$DEST/receipts/no-facets/$f"
+              fi
+            done
+            COMMIT_MSG="docs(bench): update LongMemEval-S no-facets ablation results (${BENCH_MODE}, N=${BENCH_LIMIT}) [skip ci]"
+          else
+            mkdir -p "$DEST/receipts"
+            cp bench-results/RESULTS.md "$DEST/RESULTS.md"
+            for f in fts-only-summary.json hybrid-summary.json fts-only-receipts.jsonl hybrid-receipts.jsonl; do
+              if [ -f "bench-results/$f" ]; then
+                cp "bench-results/$f" "$DEST/receipts/$f"
+              fi
+            done
+            COMMIT_MSG="docs(bench): update LongMemEval-S retrieval results (${BENCH_MODE}, N=${BENCH_LIMIT}) [skip ci]"
+          fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -471,7 +530,7 @@ jobs:
             echo "No changes to commit in $DEST"
             exit 0
           fi
-          git commit -m "docs(bench): update LongMemEval-S retrieval results (${BENCH_MODE}, N=${BENCH_LIMIT}) [skip ci]"
+          git commit -m "$COMMIT_MSG"
           git pull --rebase origin "$GITHUB_REF_NAME"
           git push origin "HEAD:$GITHUB_REF_NAME"
 
@@ -479,7 +538,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: longmemeval-${{ inputs.mode }}-n${{ inputs.limit }}-${{ github.run_id }}
+          name: longmemeval-${{ inputs.mode }}-n${{ inputs.limit }}-${{ inputs.disable_facets && 'no-facets-' || '' }}${{ github.run_id }}
           path: bench-results/
           retention-days: 30
           if-no-files-found: warn
