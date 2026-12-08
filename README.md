@@ -103,7 +103,49 @@ flowchart TD
 
 ## Quick Start (For Humans)
 
-### 1. Install for Your Harness
+### 1. One-Command Install (Recommended)
+
+Install or upgrade the centralized `eling` CLI into `~/.eling/bin/` (`%USERPROFILE%\.eling\bin\`) and add it to your `PATH` without overwriting `~/.eling/memory.db` or `~/.eling/config.json`:
+
+**macOS / Linux:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/withabdul/eling/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/withabdul/eling/main/install.ps1 | iex
+```
+
+Optional flags (or environment variables when piped) let you wire harness hooks, install the `eling` agent skill, and configure local **EmbeddingGemma 2** (`ollama` or `llama-server`):
+
+```bash
+# macOS / Linux: CLI + Antigravity plugin + eling skill + EmbeddingGemma 2 (Ollama)
+curl -fsSL https://raw.githubusercontent.com/withabdul/eling/main/install.sh \
+  | ELING_HARNESS=antigravity ELING_WITH_SKILL=1 ELING_EMBED=ollama sh
+
+# Or download & run directly with CLI flags (supports interactive prompts in a TTY)
+curl -fsSLO https://raw.githubusercontent.com/withabdul/eling/main/install.sh
+sh install.sh --harness antigravity --with-skill --embed ollama
+
+# Uninstall binaries & PATH entry (preserves memory.db, config.json, and AGENTS.md)
+sh install.sh --uninstall
+```
+
+```powershell
+# Windows (PowerShell): CLI + Antigravity plugin + eling skill + EmbeddingGemma 2 (Ollama)
+$env:ELING_HARNESS="antigravity"; $env:ELING_WITH_SKILL="1"; $env:ELING_EMBED="ollama"
+irm https://raw.githubusercontent.com/withabdul/eling/main/install.ps1 | iex
+
+# Uninstall binaries & PATH entry (preserves memory.db, config.json, and AGENTS.md)
+$env:ELING_UNINSTALL="1"; irm https://raw.githubusercontent.com/withabdul/eling/main/install.ps1 | iex
+```
+
+> See [Getting Started](docs/getting-started.md) for all installer options (`--version`, `--harness all|codex|cursor|opencode`, `--embed llama-server`, `--no-modify-path`) and manual archive setup.
+
+### 2. Install for Your Harness (Manual Setup)
 
 #### Antigravity Plugin (Native)
 
@@ -135,7 +177,7 @@ Download `eling-cli-<target>.zip` (or `.tar.gz`), extract into `~/.eling/` (bina
 | **OpenCode** | `integrations/opencode/eling-plugin.ts` | Thin Bun lifecycle plugin + `npx skills@latest add withabdul/eling` + `AGENTS.md` (legacy MCP deprecated) |
 | **Any MCP Client *(Deprecated)*** | `integrations/mcp/generic.json` | Legacy stdio MCP fallback (`eling mcp`) for clients without shell access |
 
-### 2. Use Directly via CLI
+### 3. Use Directly via CLI
 
 ```bash
 # Store a verbatim event (zero-LLM write)
@@ -192,7 +234,7 @@ eling sleep --reembed --json
 eling forget "temporary staging token"
 ```
 
-### 3. Fast-Path Directives in Natural Chat (EN + ID)
+### 4. Fast-Path Directives in Natural Chat (EN + ID)
 
 You do not need CLI commands during normal coding sessions. Start a message with a directive and `eling` applies it immediately in `PreInvocation`:
 

@@ -14,7 +14,66 @@ This guide walks you through installing `eling`, verifying your centralized memo
 
 ## 2. Installation
 
-### Option A: Prebuilt Release Archives (Recommended)
+### Option A: One-Command Setup Script (Recommended)
+
+Use [`install.sh`](../install.sh) (macOS / Linux) or [`install.ps1`](../install.ps1) (Windows PowerShell) to download the release binary into `~/.eling/bin/`, add it to your `PATH`, and upgrade idempotently without touching `~/.eling/memory.db`, `~/.eling/config.json`, or `~/.eling/AGENTS.md`.
+
+**macOS / Linux:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/withabdul/eling/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/withabdul/eling/main/install.ps1 | iex
+```
+
+#### Optional Setup: Harnesses, `eling` Skill, and EmbeddingGemma 2
+
+Pass flags when running the downloaded script (or set `ELING_*` environment variables when piping to `sh` / `iex`). Running `sh install.sh` or `.\install.ps1` directly in an interactive terminal without optional flags also offers short opt-in prompts.
+
+| Feature | `install.sh` Flag | `install.ps1` Param | Piped Env Var | Description |
+|---|---|---|---|---|
+| **Pinned version** | `--version v0.5.1` | `-Version v0.5.1` | `ELING_VERSION` | Install a specific release tag (default: `latest`) |
+| **Install directory** | `--install-dir <DIR>` | `-InstallDir <DIR>` | `ELING_INSTALL_DIR` | Override `~/.eling` (`%USERPROFILE%\.eling`) |
+| **Harness wiring** | `--harness <LIST>` | `-Harness <LIST>` | `ELING_HARNESS` | Comma-separated: `antigravity`, `codex`, `cursor`, `opencode`, `all`, `none` |
+| **Agent skill** | `--with-skill` | `-WithSkill` | `ELING_WITH_SKILL=1` | Runs `npx skills@latest add withabdul/eling` (falls back to `bunx`) |
+| **EmbeddingGemma 2** | `--embed [ollama\|llama-server]` | `-WithEmbed` / `-Embed <MODE>` | `ELING_EMBED` | `ollama` (default): pulls `embeddinggemma-2` + sets `ELING_EMBED_*`; `llama-server`: configures `openai-compatible` + creates `eling-embed-server` helper for `unsloth/embeddinggemma-2-GGUF:UD-Q4_K_XL` |
+| **Custom embed model** | `--embed-model <MODEL>` | `-EmbedModel <MODEL>` | `ELING_EMBED_MODEL` | Override Ollama model tag or Hugging Face GGUF spec |
+| **Skip PATH edits** | `--no-modify-path` | `-NoModifyPath` | `ELING_NO_MODIFY_PATH=1` | Do not modify shell profiles or Windows User `PATH`/env vars |
+| **Non-interactive** | `-y` / `--yes` | `-Yes` | `ELING_YES=1` | Skip TTY interactive prompts |
+| **Uninstall** | `--uninstall` | `-Uninstall` | `ELING_UNINSTALL=1` | Removes `bin/`, `integrations/`, and `PATH` entry while preserving `memory.db`, `config.json`, and `AGENTS.md` |
+
+**Examples:**
+
+```bash
+# macOS / Linux: CLI + Antigravity + skill + EmbeddingGemma 2 (Ollama)
+curl -fsSL https://raw.githubusercontent.com/withabdul/eling/main/install.sh \
+  | ELING_HARNESS=antigravity ELING_WITH_SKILL=1 ELING_EMBED=ollama sh
+
+# macOS / Linux: CLI + Unsloth EmbeddingGemma 2 GGUF helper (llama-server)
+curl -fsSL https://raw.githubusercontent.com/withabdul/eling/main/install.sh \
+  | ELING_EMBED=llama-server sh
+
+# Uninstall without deleting memory.db or config.json
+curl -fsSL https://raw.githubusercontent.com/withabdul/eling/main/install.sh \
+  | ELING_UNINSTALL=1 sh
+```
+
+```powershell
+# Windows (PowerShell): CLI + Antigravity + skill + EmbeddingGemma 2 (Ollama)
+$env:ELING_HARNESS="antigravity"; $env:ELING_WITH_SKILL="1"; $env:ELING_EMBED="ollama"
+irm https://raw.githubusercontent.com/withabdul/eling/main/install.ps1 | iex
+
+# Windows (PowerShell): Uninstall without deleting memory.db or config.json
+$env:ELING_UNINSTALL="1"; irm https://raw.githubusercontent.com/withabdul/eling/main/install.ps1 | iex
+```
+
+> **Safe harness wiring:** Existing `~/.gemini/config/plugins/eling/rules/AGENTS.md` files are preserved on upgrade. If `~/.codex/hooks.json` or `~/.cursor/hooks.json` already exists without Eling hooks, the installer writes `hooks.eling.json` alongside it instead of overwriting your custom hooks.
+
+### Option B: Manual Prebuilt Release Archives
 
 Download the release archives matching your OS and architecture from [GitHub Releases](https://github.com/withabdul/eling/releases):
 
@@ -54,7 +113,7 @@ eling --version
 - **Antigravity**: Extract `eling-<target>.<zip|tar.gz>` so the `eling/` plugin folder is placed at `~/.gemini/config/plugins/eling/`.
 - **Codex CLI, Cursor, OpenCode, or generic MCP**: Copy the matching templates from `~/.eling/integrations/`. See [Harness Integrations](integrations.md) for step-by-step setup.
 
-### Option B: Build from Source
+### Option C: Build from Source
 
 ```bash
 git clone https://github.com/withabdul/eling.git
