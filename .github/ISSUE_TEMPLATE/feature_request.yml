@@ -1,0 +1,48 @@
+name: Feature request
+description: Suggest a new capability, integration, or improvement for eling.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What problem, workflow gap, or limitation are you running into?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, CLI flags, or integration you would like to see.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI / Storage
+        - Retrieval / Recall
+        - Sleep / Consolidation
+        - Installer (install.sh / install.ps1)
+        - Harness Integration (Antigravity / Codex / Cursor / OpenCode)
+        - Embeddings
+        - Spaces / Governance
+        - Benchmarks / Docs
+        - Other
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any alternative designs or workarounds you have tried.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Links, examples, or references that help explain the request.

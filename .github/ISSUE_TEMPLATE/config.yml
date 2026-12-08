@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & Discussions
+    url: https://github.com/withabdul/eling/discussions
+    about: Ask questions, discuss architecture or benchmarks, or share feedback outside the issue tracker.
+  - name: Documentation
+    url: https://github.com/withabdul/eling/blob/main/docs/README.md
+    about: Browse setup, CLI, architecture, and integration guides.
+  - name: Roadmap
+    url: https://github.com/withabdul/eling/blob/main/ROADMAP.md
+    about: Check planned milestones before opening a feature request.
