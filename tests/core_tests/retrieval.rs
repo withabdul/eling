@@ -190,7 +190,7 @@ fn retrieval_fuses_entity_graph_sqe_near_dedupe_and_recent_turns() -> Result<()>
 }
 
 #[test]
-fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
+fn chunk_vectors_temporal_boost_multi_session_and_chunk_unlearning() -> Result<()> {
     let store = MemoryStore::open_in_memory()?;
     let scope = ScopeUri::default_personal("eling-v2-retrieval");
 
@@ -279,19 +279,19 @@ fn chunk_vectors_temporal_boost_facets_and_chunk_unlearning() -> Result<()> {
         .expect("temporal match returned");
     assert_eq!(top_temporal.id, e_dentist.id);
 
-    let mut facet_q = RecallQuery::new(
+    let mut multi_q = RecallQuery::new(
         "How many days passed between my visit to the dentist and my trip to Seattle?",
         scope.clone(),
     );
-    facet_q.as_of = Some("2023-05-20T12:00:00Z".to_string());
-    let facet_res = retriever.recall(&facet_q)?;
-    let facet_ids: Vec<&str> = facet_res
+    multi_q.as_of = Some("2023-05-20T12:00:00Z".to_string());
+    let multi_res = retriever.recall(&multi_q)?;
+    let multi_ids: Vec<&str> = multi_res
         .raw_evidence
         .iter()
         .map(|c| c.id.as_str())
         .collect();
-    assert!(facet_ids.contains(&e_dentist.id.as_str()));
-    assert!(facet_ids.contains(&e_seattle.id.as_str()));
+    assert!(multi_ids.contains(&e_dentist.id.as_str()));
+    assert!(multi_ids.contains(&e_seattle.id.as_str()));
 
     let forget_report = store.forget_matching("crown checkup", &scope)?;
     assert_eq!(forget_report.deleted_events, 1);

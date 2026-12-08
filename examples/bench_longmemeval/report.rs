@@ -123,7 +123,6 @@ pub(crate) fn run_merge_receipts(args: &Args) -> Result<()> {
         embed_model: model_name,
         embed_dims: args.embed_dims,
         sleep_enabled: args.sleep,
-        facets_enabled: !args.no_facets,
         top_k: args.top_k,
         total_cases: receipts.len(),
         elapsed_secs: (total_latency_ms as f64) / 1000.0,
@@ -167,7 +166,6 @@ fn render_retrieval_markdown_summary(summary: &BenchSummary) -> String {
     let prov = &summary.embed_provider;
     let model = &summary.embed_model;
     let sleep = summary.sleep_enabled;
-    let facets = summary.facets_enabled;
     let top_k = summary.top_k;
 
     let _ = writeln!(
@@ -182,7 +180,7 @@ fn render_retrieval_markdown_summary(summary: &BenchSummary) -> String {
     let _ = writeln!(
         &mut out,
         "- **Config**: `provider={prov}`, `model={model}`, `dims={dims_str}`, `sleep={sleep}`, \
-         `facets={facets}`, `top_k={top_k}`, `N={}`",
+         `top_k={top_k}`, `N={}`",
         summary.total_cases
     );
     let _ = writeln!(
@@ -244,7 +242,6 @@ fn render_e2e_markdown_summary(summary: &BenchSummary) -> String {
     let prov = &summary.embed_provider;
     let model = &summary.embed_model;
     let sleep = summary.sleep_enabled;
-    let facets = summary.facets_enabled;
     let top_k = summary.top_k;
     let qa_acc = summary
         .all_cases
@@ -287,7 +284,7 @@ fn render_e2e_markdown_summary(summary: &BenchSummary) -> String {
     let _ = writeln!(
         &mut out,
         "- **Config**: `provider={prov}`, `model={model}`, `dims={dims_str}`, `sleep={sleep}`, \
-         `facets={facets}`, `top_k={top_k}`, `qa_top_k={qa_top_k_str}`, `N={}`",
+         `top_k={top_k}`, `qa_top_k={qa_top_k_str}`, `N={}`",
         summary.total_cases
     );
     let _ = writeln!(

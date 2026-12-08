@@ -107,9 +107,6 @@ pub(crate) struct Args {
     #[arg(long, default_value_t = false)]
     pub(crate) sleep: bool,
 
-    #[arg(long, default_value_t = false)]
-    pub(crate) no_facets: bool,
-
     #[arg(
         long,
         default_value = "openai-compatible",
@@ -514,7 +511,6 @@ fn run_replay_mode(
         },
         embed_dims: args.embed_dims,
         sleep_enabled: args.sleep,
-        facets_enabled: !args.no_facets,
         top_k: args.top_k,
         total_cases: total,
         elapsed_secs: started.elapsed().as_secs_f64(),
@@ -560,15 +556,14 @@ fn run_inline_mode(args: &Args, dataset_path: &Path, cases: &[LongMemCase]) -> R
     let mut writer = open_receipt_writer_and_resume(args, &mut acc)?;
     let total = cases.len();
     eprintln!(
-        "Starting LongMemEval {} benchmark: cases={total}, resumed={}, shard={}/{}, provider={}, model={}, sleep={}, facets={}",
+        "Starting LongMemEval {} benchmark: cases={total}, resumed={}, shard={}/{}, provider={}, model={}, sleep={}",
         if args.e2e { "E2E QA" } else { "retrieval" },
         acc.completed_ids.len(),
         args.shard_index,
         args.shard_count,
         args.embed_provider,
         embedder.model_name(),
-        args.sleep,
-        !args.no_facets
+        args.sleep
     );
 
     let qa_runner = qa_clients.as_ref().map(|(ans, jdg, _)| QaRunner {
@@ -619,7 +614,6 @@ fn run_inline_mode(args: &Args, dataset_path: &Path, cases: &[LongMemCase]) -> R
         embed_model: embedder.model_name().to_string(),
         embed_dims: args.embed_dims,
         sleep_enabled: args.sleep,
-        facets_enabled: !args.no_facets,
         top_k: args.top_k,
         total_cases: total,
         elapsed_secs: started.elapsed().as_secs_f64(),

@@ -154,7 +154,6 @@ pub(super) fn hydrate_candidates(
 pub(super) fn score_active_candidates(
     query_text: &str,
     has_dense: bool,
-    signals: &HashMap<(String, CandidateKind), CandidateSignals>,
     dense_channel: &ScoreMap,
     lex_channel: &ScoreMap,
     entity_channel: &ScoreMap,
@@ -170,7 +169,6 @@ pub(super) fn score_active_candidates(
     let query_lower = query_text.trim().to_lowercase();
 
     for (loaded, doc_tokens) in loaded_active.iter_mut().zip(doc_token_sets.iter()) {
-        let sig = signals.get(&loaded.key).cloned().unwrap_or_default();
         let d_ch = dense_channel.get(&loaded.key).copied().unwrap_or(0.0);
         let l_ch = lex_channel.get(&loaded.key).copied().unwrap_or(0.0);
         let e_ch = entity_channel.get(&loaded.key).copied().unwrap_or(0.0);
@@ -181,14 +179,6 @@ pub(super) fn score_active_candidates(
         } else {
             0.72 * l_ch + 0.28 * idf_cov
         };
-
-        if sig.best_facet > 0.0 {
-            let facet_blended = 0.42 * score + 0.58 * sig.best_facet;
-            score = score.max(facet_blended);
-            if sig.facet_hits >= 2 {
-                score += 0.04;
-            }
-        }
 
         if e_ch > 0.0 {
             score += 0.30 * e_ch;

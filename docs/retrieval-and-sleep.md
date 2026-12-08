@@ -10,10 +10,10 @@ Every `eling recall`, MCP `memory_search`, and `PreInvocation` hook runs the sam
 
 ```mermaid
 flowchart LR
-    Q["RecallQuery\n(read_scopes, author, as_of)"] --> G["1. Gather Signals\nFTS5 Doc/Chunk/Phrase\nDense Doc/Chunk\n1-2 Hop Entity Graph\nFacets • SQE • Literal Grep"]
+    Q["RecallQuery\n(read_scopes, author, as_of)"] --> G["1. Gather Signals\nFTS5 Doc/Chunk/Phrase\nDense Doc/Chunk\n1-2 Hop Entity Graph\nSQE • Literal Grep"]
     G --> N["2. Channel Normalization\nDense + Lexical + Entity\n(Magnitude + Rank Decay k=20)"]
     N --> H["3. Hydrate & Filter\nScope • Author • as_of\nDelta Injection Skip"]
-    H --> S["4. Fuse & Boost\nWeighted Hybrid + IDF Coverage\nFacet Blend + Temporal Intent\nPRF & Semantic Cluster"]
+    H --> S["4. Fuse & Boost\nWeighted Hybrid + IDF Coverage\nTemporal Intent\nPRF & Semantic Cluster"]
     S --> P["5. Dedupe & Pack\nNear-Dedupe (Jaccard>=0.72)\nRaw Slots vs Distilled Notes\nChronological Sort"]
     P --> R["6. Render Context Blocks\nDeterministic Sections +\nVerification Guardrail"]
 ```
@@ -35,8 +35,6 @@ All queries pre-filter by `effective_scopes()` (`read_scopes`, falling back to `
    - Triggers when lexical hits are sparse (zero lexical hits, or fewer than 3 hits in FTS-only mode). Splits identifiers (`camelCase`, `snake_case`) and expands bilingual EN/ID synonyms to recover vocabulary mismatches (`src/retrieval/expand.rs`).
 6. **Exact Literal Grep Fallback**:
    - Triggers when both FTS document and chunk queries return zero hits and query length is `>= 3` characters. Runs exact case-insensitive substring/glob matching (`grep_literal_multi`) to catch error codes, file paths, and punctuation-heavy tokens.
-7. **Multi-Facet Decomposition (`src/retrieval/facets.rs`)**:
-   - For multi-part queries, decomposes the query into sub-facets, scores each facet independently across FTS5 and dense vectors, and records `best_facet` and `facet_hits`.
 
 ### Stage 2: Channel Normalization (`src/retrieval/channels.rs`)
 
@@ -61,7 +59,6 @@ Each raw channel is normalized to `[0, 1]` using a blend of relative magnitude a
   - With dense vectors: `0.64 * dense + 0.20 * lexical + 0.08 * idf_coverage + 0.08 * sqrt(dense * lexical)`
   - FTS-only (zero-embedding): `0.72 * lexical + 0.28 * idf_coverage`
 - **Additional Signals**:
-  - Facet boost: `max(score, 0.42 * score + 0.58 * best_facet)` plus `+0.04` when `facet_hits >= 2`.
   - Entity graph boost: `+0.30 * entity_channel`.
   - Verification boost: `+0.015` for `tool_verified` or `user_confirmed` records.
   - Exact substring boost: `+0.03` when the full query (`len >= 4`) appears verbatim.

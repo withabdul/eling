@@ -1,6 +1,5 @@
 mod channels;
 pub mod expand;
-pub mod facets;
 mod gather;
 mod prf;
 pub mod render;
@@ -29,28 +28,17 @@ pub use expand::{
     content_tokens, document_token_set, expand_query_terms, idf_weighted_coverage,
     proper_noun_tokens, token_coverage_score,
 };
-pub use facets::extract_query_facets;
 pub use render::{render_context_blocks, render_standing_rules_markdown};
 pub use temporal::{parse_temporal_intent, temporal_alignment_score, TemporalIntent};
 
 pub struct HybridRetriever<'a> {
     pub(super) store: &'a MemoryStore,
     pub(super) embedder: &'a dyn Embedder,
-    pub(super) enable_facets: bool,
 }
 
 impl<'a> HybridRetriever<'a> {
     pub fn new(store: &'a MemoryStore, embedder: &'a dyn Embedder) -> Self {
-        Self {
-            store,
-            embedder,
-            enable_facets: true,
-        }
-    }
-
-    pub fn with_facets(mut self, enabled: bool) -> Self {
-        self.enable_facets = enabled;
-        self
+        Self { store, embedder }
     }
 
     pub fn recall(&self, query: &RecallQuery) -> Result<RecallResult> {
@@ -92,7 +80,6 @@ impl<'a> HybridRetriever<'a> {
         score_active_candidates(
             &query.text,
             gathered.has_dense,
-            &gathered.signals,
             &dense_channel,
             &lex_channel,
             &entity_channel,

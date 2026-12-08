@@ -88,9 +88,6 @@ pub(crate) struct Args {
     #[arg(long, default_value_t = false)]
     pub(crate) sleep: bool,
 
-    #[arg(long, default_value_t = false)]
-    pub(crate) no_facets: bool,
-
     #[arg(long)]
     pub(crate) receipts_out: Option<PathBuf>,
 
@@ -136,12 +133,11 @@ fn run() -> Result<()> {
     let mut skipped_no_evidence = 0usize;
 
     eprintln!(
-        "Starting LoCoMo retrieval benchmark: samples={}, provider={}, model={}, sleep={}, facets={}",
+        "Starting LoCoMo retrieval benchmark: samples={}, provider={}, model={}, sleep={}",
         samples.len(),
         args.embed_provider,
         embedder.model_name(),
-        args.sleep,
-        !args.no_facets
+        args.sleep
     );
 
     for (sample_idx, sample) in samples.iter().enumerate() {
@@ -209,7 +205,6 @@ fn run() -> Result<()> {
         embed_model: embedder.model_name().to_string(),
         embed_dims: args.embed_dims,
         sleep_enabled: args.sleep,
-        facets_enabled: !args.no_facets,
         top_k: args.top_k,
         total_samples: samples.len(),
         total_qa,
@@ -311,7 +306,7 @@ fn evaluate_sample(
         consolidator.run_once(1, |_| false)?;
     }
 
-    let retriever = HybridRetriever::new(&store, embedder).with_facets(!args.no_facets);
+    let retriever = HybridRetriever::new(&store, embedder);
     let mut receipts = Vec::with_capacity(sample.qa.len());
 
     for (qa_idx, qa) in sample.qa.iter().enumerate() {

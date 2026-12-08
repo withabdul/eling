@@ -55,7 +55,7 @@ eling remember [OPTIONS] [<CONTENT> | -]
 
 ### `eling recall`
 
-Run 3-path hybrid recall (FTS5 + dense vectors + entity graph + facets + SQE + literal fallback + temporal boost).
+Run 3-path hybrid recall (FTS5 + dense vectors + entity graph + SQE + literal fallback + temporal boost).
 
 ```bash
 eling recall [OPTIONS] <QUERY>

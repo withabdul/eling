@@ -240,7 +240,6 @@ pub(crate) struct BenchSummary {
     pub(crate) embed_model: String,
     pub(crate) embed_dims: Option<usize>,
     pub(crate) sleep_enabled: bool,
-    pub(crate) facets_enabled: bool,
     pub(crate) top_k: usize,
     pub(crate) total_cases: usize,
     pub(crate) elapsed_secs: f64,

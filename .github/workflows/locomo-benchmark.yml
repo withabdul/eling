@@ -23,10 +23,6 @@ on:
         description: Run heuristic SleepConsolidator before retrieval
         type: boolean
         default: false
-      disable_facets:
-        description: Disable query facet decomposition (ablation study)
-        type: boolean
-        default: false
       save_to_docs:
         description: Commit benchmark results and receipts to docs/benchmarks/locomo/
         type: boolean
@@ -130,16 +126,12 @@ jobs:
         shell: bash
         env:
           BENCH_SLEEP: ${{ inputs.run_sleep }}
-          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
         run: |
           set -euo pipefail
           chmod +x bin/bench_locomo
           EXTRA_ARGS=()
           if [ "$BENCH_SLEEP" = "true" ]; then
             EXTRA_ARGS+=(--sleep)
-          fi
-          if [ "$BENCH_DISABLE_FACETS" = "true" ]; then
-            EXTRA_ARGS+=(--no-facets)
           fi
           ./bin/bench_locomo \
             --dataset .bench-cache/datasets/locomo10.json \
@@ -228,7 +220,6 @@ jobs:
           BENCH_HF_MODEL: ${{ inputs.hf_model }}
           BENCH_EMBED_DIMS: ${{ inputs.embed_dims }}
           BENCH_SLEEP: ${{ inputs.run_sleep }}
-          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
         run: |
           set -euo pipefail
           chmod +x bin/bench_locomo
@@ -282,9 +273,6 @@ jobs:
           fi
           if [ "$BENCH_SLEEP" = "true" ]; then
             EXTRA_ARGS+=(--sleep)
-          fi
-          if [ "$BENCH_DISABLE_FACETS" = "true" ]; then
-            EXTRA_ARGS+=(--no-facets)
           fi
 
           ./bin/bench_locomo \
@@ -354,7 +342,6 @@ jobs:
           BENCH_HF_MODEL: ${{ inputs.hf_model }}
           BENCH_EMBED_DIMS: ${{ inputs.embed_dims }}
           BENCH_SLEEP: ${{ inputs.run_sleep }}
-          BENCH_DISABLE_FACETS: ${{ inputs.disable_facets }}
         run: |
           set -euo pipefail
           mkdir -p bench-results
@@ -365,7 +352,7 @@ jobs:
             echo "- **Date (UTC)**: \`$(date -u +"%Y-%m-%dT%H:%M:%SZ")\`"
             echo "- **Commit**: \`${GITHUB_SHA}\`"
             echo "- **Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "- **Inputs**: \`mode=${BENCH_MODE}\`, \`hf_model=${BENCH_HF_MODEL}\`, \`embed_dims=${BENCH_EMBED_DIMS:-full}\`, \`run_sleep=${BENCH_SLEEP}\`, \`disable_facets=${BENCH_DISABLE_FACETS}\`"
+            echo "- **Inputs**: \`mode=${BENCH_MODE}\`, \`hf_model=${BENCH_HF_MODEL}\`, \`embed_dims=${BENCH_EMBED_DIMS:-full}\`, \`run_sleep=${BENCH_SLEEP}\`"
             echo ""
           } > "$REPORT"
 
@@ -421,7 +408,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: locomo-${{ inputs.mode }}-${{ inputs.disable_facets && 'no-facets-' || '' }}${{ github.run_id }}
+          name: locomo-${{ inputs.mode }}-${{ github.run_id }}
           path: bench-results/
           retention-days: 30
           if-no-files-found: warn

@@ -109,7 +109,7 @@ pub(crate) fn evaluate_case(
     query.recent_turns_limit = 0;
     query.reference_time = parse_longmem_date(&case.question_date, "59");
 
-    let retriever = HybridRetriever::new(&store, embedder).with_facets(!args.no_facets);
+    let retriever = HybridRetriever::new(&store, embedder);
     let recalled = retriever.recall(&query)?;
     let ranked_sessions = extract_ranked_sessions(
         &recalled.raw_evidence,

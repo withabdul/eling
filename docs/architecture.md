@@ -23,7 +23,7 @@ flowchart TD
     L1 --> VEC
     L1 --> GRAPH
 
-    Query["Query / PreInvocation Hook / MCP"] --> Recall["3-Path Hybrid Retriever\nDense + Lexical + Entity + Facets + SQE + Literal + Temporal + PRF"]
+    Query["Query / PreInvocation Hook / MCP"] --> Recall["3-Path Hybrid Retriever\nDense + Lexical + Entity + SQE + Literal + Temporal + PRF"]
     FTS & VEC & GRAPH & L1 --> Recall
     Rules & Recall --> Render["Chronological Context Renderer\nRules -> Evidence -> Contested -> Recent -> Guardrail"]
 ```
@@ -123,10 +123,9 @@ src/
 │   └── search/                # FTS5 queries, safe query sanitizer, vector blob store/index, 1-2 hop graph
 ├── retrieval/                 # Read-path hybrid scoring & deterministic rendering
 │   ├── mod.rs                 # HybridRetriever orchestration (recall & recall_and_record_delta)
-│   ├── gather.rs              # Multi-channel signal collection (FTS, dense, entity, SQE, literal, facets)
+│   ├── gather.rs              # Multi-channel signal collection (FTS, dense, entity, SQE, literal)
 │   ├── channels.rs            # Rank decay, dense/lexical channel normalization, pool IDF
 │   ├── expand.rs              # Identifier splitting, bilingual synonyms, token coverage
-│   ├── facets.rs              # Multi-facet query decomposition
 │   ├── prf.rs                 # Pseudo-Relevance Feedback & semantic cluster expansion
 │   ├── temporal/              # Temporal intent parser & alignment scorer
 │   ├── scoring.rs             # Candidate hydration, scoring fusion, near-dedupe, slot packing

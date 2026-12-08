@@ -127,7 +127,6 @@ pub(crate) struct LocomoSummary {
     pub(crate) embed_model: String,
     pub(crate) embed_dims: Option<usize>,
     pub(crate) sleep_enabled: bool,
-    pub(crate) facets_enabled: bool,
     pub(crate) top_k: usize,
     pub(crate) total_samples: usize,
     pub(crate) total_qa: usize,
@@ -201,7 +200,6 @@ pub(crate) fn render_markdown_summary(summary: &LocomoSummary) -> String {
     let prov = &summary.embed_provider;
     let model = &summary.embed_model;
     let sleep = summary.sleep_enabled;
-    let facets = summary.facets_enabled;
     let top_k = summary.top_k;
 
     let _ = writeln!(
@@ -216,7 +214,7 @@ pub(crate) fn render_markdown_summary(summary: &LocomoSummary) -> String {
     let _ = writeln!(
         &mut out,
         "- **Config**: `provider={prov}`, `model={model}`, `dims={dims_str}`, `sleep={sleep}`, \
-         `facets={facets}`, `top_k={top_k}`, `samples={}`, `qa_total={}`, `skipped_no_evidence={}`",
+         `top_k={top_k}`, `samples={}`, `qa_total={}`, `skipped_no_evidence={}`",
         summary.total_samples, summary.total_qa, summary.skipped_no_evidence
     );
     let _ = writeln!(
