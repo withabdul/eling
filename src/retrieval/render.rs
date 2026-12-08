@@ -91,7 +91,7 @@ pub fn render_context_blocks(result: &RecallResult, include_standing_rules: bool
         "[VERIFICATION & ABSTENTION GUARDRAIL]\n\
          - Prefer the latest ISO-8601 timestamp and active non-superseded facts.\n\
          - If claims are marked CONTESTED, surface both viewpoints with their provenance.\n\
-         - If retrieved evidence does not explicitly support a fact, state that it is not in memory."
+         - Ground answers in the retrieved evidence (including clear conversational context); if the requested fact is absent or contradicts the evidence, state that it is not in memory."
             .to_string(),
     );
 

@@ -166,7 +166,7 @@ pub(crate) fn build_answerer_prompts(
     case: &LongMemCase,
     rendered_context: &str,
 ) -> (String, String) {
-    let system_prompt = "Answer the user's question concisely using only the retrieved memory context and the current question date. When facts change over time, prefer the most recent timestamp. Compute dates and durations accurately from the timestamps and current date. If the requested information is not present in the retrieved memory, state clearly that you do not have that information instead of guessing.".to_string();
+    let system_prompt = "Answer the user's question directly and completely using the retrieved memory context and the current question date. Include all relevant specific details mentioned in the memory (such as full names, locations, dates, quantities, and preferences). Use clear conversational context when a detail is obviously implied by the discussion, prefer the most recent timestamp when facts change over time, and compute dates or durations carefully from the timestamps and current date. Only abstain—stating clearly that you do not have that information—when the requested fact is genuinely missing or contradicted by the retrieved memory.".to_string();
 
     let current_date =
         parse_longmem_date(&case.question_date, "59").unwrap_or_else(|| case.question_date.clone());
