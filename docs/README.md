@@ -1,6 +1,6 @@
 # Eling Documentation
 
-Welcome to the official documentation for **Eling** (`v0.5.1`) — a local-first, high-recall long-term memory engine for AI coding agents built in Rust as a single SQLite-backed binary.
+Welcome to the official documentation for **Eling** (`v0.5.2`) — a local-first, high-recall long-term memory engine for AI coding agents built in Rust as a single SQLite-backed binary.
 
 ## Documentation Map
 

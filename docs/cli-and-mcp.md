@@ -215,7 +215,7 @@ eling mcp
 
 ### Supported JSON-RPC Methods
 
-- `initialize` → returns `protocolVersion: "2025-03-26"`, `capabilities: { "tools": {} }`, `serverInfo: { "name": "eling", "version": "0.5.1" }`.
+- `initialize` → returns `protocolVersion: "2025-03-26"`, `capabilities: { "tools": {} }`, `serverInfo: { "name": "eling", "version": "0.5.2" }`.
 - `ping` → returns `{}`.
 - `tools/list` → returns all 8 tool definitions.
 - `tools/call` → executes a tool and returns `{ "content": [{ "type": "text", "text": "..." }], "isError": false|true }`.
