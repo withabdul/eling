@@ -36,7 +36,7 @@ Pass flags when running the downloaded script (or set `ELING_*` environment vari
 
 | Feature | `install.sh` Flag | `install.ps1` Param | Piped Env Var | Description |
 |---|---|---|---|---|
-| **Pinned version** | `--version v0.5.3` | `-Version v0.5.3` | `ELING_VERSION` | Install a specific release tag (default: `latest`) |
+| **Pinned version** | `--version v0.5.4` | `-Version v0.5.4` | `ELING_VERSION` | Install a specific release tag (default: `latest`) |
 | **Install directory** | `--install-dir <DIR>` | `-InstallDir <DIR>` | `ELING_INSTALL_DIR` | Override `~/.eling` (`%USERPROFILE%\.eling`) |
 | **Harness wiring** | `--harness <LIST>` | `-Harness <LIST>` | `ELING_HARNESS` | Comma-separated: `antigravity`, `codex`, `cursor`, `opencode`, `all`, `none` |
 | **Agent skill** | `--with-skill` | `-WithSkill` | `ELING_WITH_SKILL=1` | Runs `npx skills@latest add withabdul/eling` (falls back to `bunx`) |

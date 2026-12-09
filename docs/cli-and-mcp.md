@@ -208,7 +208,7 @@ eling update [--check] [--version <TAG>] [--force] [--json] [--repo <OWNER/REPO>
 | Flag | Default | Description |
 |---|---|---|
 | `--check` | `false` | Check for updates without downloading or replacing the binary |
-| `--version <TAG>` | `latest` | Install a specific release tag (e.g. `v0.5.3` or `0.5.3`) |
+| `--version <TAG>` | `latest` | Install a specific release tag (e.g. `v0.5.4` or `0.5.4`) |
 | `--force` | `false` | Reinstall even if already on the target version or newer |
 | `--json` | `false` | Print structured `UpdateReport` JSON |
 | `--repo <OWNER/REPO>` | `withabdul/eling` (`ELING_REPO`) | Override GitHub repository for release lookups |
@@ -231,7 +231,7 @@ eling mcp
 
 ### Supported JSON-RPC Methods
 
-- `initialize` → returns `protocolVersion: "2025-03-26"`, `capabilities: { "tools": {} }`, `serverInfo: { "name": "eling", "version": "0.5.3" }`.
+- `initialize` → returns `protocolVersion: "2025-03-26"`, `capabilities: { "tools": {} }`, `serverInfo: { "name": "eling", "version": "0.5.4" }`.
 - `ping` → returns `{}`.
 - `tools/list` → returns all 8 tool definitions.
 - `tools/call` → executes a tool and returns `{ "content": [{ "type": "text", "text": "..." }], "isError": false|true }`.

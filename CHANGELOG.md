@@ -4,6 +4,16 @@ All notable changes to `eling` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.4] - 2026-12-09
+
+### Added
+- **CLI Self-Updater (`eling update` / `eling upgrade`):**
+  - Added `eling update [--check] [--version <TAG>] [--force] [--json] [--repo <OWNER/REPO>]` (`src/cli_update.rs`) to check GitHub Releases and replace the currently running `eling` binary in place without opening or locking `memory.db`.
+  - Streams platform-matched release archives (`x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`) while computing SHA-256 digests and verifies them against `SHA256SUMS.txt` (fail-closed on mismatch or missing entry; fail-open with warning for legacy releases that predate `SHA256SUMS.txt`).
+  - Performs safe rename-and-swap with rollback on Windows and atomic rename (`0o755`) on Unix, with zero extra Cargo crate dependencies.
+- **Release Checksums:** Updated `.github/workflows/release.yml` to generate and upload `SHA256SUMS.txt` alongside all release archives.
+- **Verified Latency Benchmarks Documentation:** Added `docs/benchmarks/LATENCY.md` and summary tables in `README.md` / `docs/README.md` with exact `p50`/`p95`/`p99` percentiles derived from committed CI JSONL receipts (`10 ms` FTS5-only / `51 ms` Hybrid pure recall on LoCoMo, `96 ms` / `150 ms` full-case ingest + recall on LongMemEval-S, plus E2E QA LLM latency breakdown and a reproducible verification script).
+
 ## [0.5.3] - 2026-12-09
 
 ### Fixed
