@@ -1,6 +1,6 @@
 # CLI & MCP Reference
 
-Eling exposes its centralized memory engine primarily through the `eling` CLI (`src/main.rs`, `src/cli_review.rs`, `src/cli_status.rs`), paired with lifecycle hooks (`eling hook`) and the `eling` skill (`npx skills@latest add withabdul/eling`, source in [`skills/eling/SKILL.md`](../skills/eling/SKILL.md)). A legacy stdio JSON-RPC 2.0 MCP server (`eling mcp`, `src/mcp/`) remains available as a **deprecated** fallback for non-shell clients.
+Eling exposes its centralized memory engine primarily through the `eling` CLI (`src/main.rs`, `src/cli_review.rs`, `src/cli_status.rs`, `src/cli_update.rs`), paired with lifecycle hooks (`eling hook`) and the `eling` skill (`npx skills@latest add withabdul/eling`, source in [`skills/eling/SKILL.md`](../skills/eling/SKILL.md)). A legacy stdio JSON-RPC 2.0 MCP server (`eling mcp`, `src/mcp/`) remains available as a **deprecated** fallback for non-shell clients.
 
 ---
 
@@ -196,6 +196,22 @@ Lifecycle hook entry point invoked by coding-agent harnesses (reads JSON payload
 ```bash
 eling hook [--harness antigravity|codex|cursor] <session-start|pre-invocation|stop|post-tool-use>
 ```
+
+### `eling update` (alias: `eling upgrade`)
+
+Check for and install prebuilt `eling` CLI releases from GitHub Releases, replacing the currently running executable in place (with safe rename-and-swap on Windows and atomic rename on Unix). When the target release publishes `SHA256SUMS.txt`, the downloaded archive is verified against SHA-256 before extraction (legacy releases without `SHA256SUMS.txt` warn and continue fail-open; mismatched checksums always abort).
+
+```bash
+eling update [--check] [--version <TAG>] [--force] [--json] [--repo <OWNER/REPO>]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--check` | `false` | Check for updates without downloading or replacing the binary |
+| `--version <TAG>` | `latest` | Install a specific release tag (e.g. `v0.5.3` or `0.5.3`) |
+| `--force` | `false` | Reinstall even if already on the target version or newer |
+| `--json` | `false` | Print structured `UpdateReport` JSON |
+| `--repo <OWNER/REPO>` | `withabdul/eling` (`ELING_REPO`) | Override GitHub repository for release lookups |
 
 ### `eling mcp` *(Deprecated)*
 

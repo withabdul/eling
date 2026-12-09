@@ -1,5 +1,6 @@
 mod cli_review;
 mod cli_status;
+mod cli_update;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::io::{self, Read};
@@ -7,6 +8,7 @@ use std::path::PathBuf;
 
 use cli_review::{handle_review_command, ReviewCommands};
 use cli_status::handle_status_command;
+use cli_update::{handle_update_command, UpdateOptions};
 use eling::core::config::{
     default_eling_dir, expand_tilde_path, load_global_config, resolve_context, resolve_db_path,
     write_workspace_config, ResolvedContext, WorkspaceConfig, DEFAULT_SPACE,
@@ -193,6 +195,22 @@ enum Commands {
         event: HookEventArg,
     },
     #[command(
+        visible_alias = "upgrade",
+        about = "Check for and install prebuilt eling CLI updates from GitHub Releases"
+    )]
+    Update {
+        #[arg(long)]
+        check: bool,
+        #[arg(long = "version")]
+        target_version: Option<String>,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, env = "ELING_REPO")]
+        repo: Option<String>,
+    },
+    #[command(
         about = "[DEPRECATED] Run legacy stdio MCP server (prefer CLI + hooks + eling skill)"
     )]
     Mcp,
@@ -276,6 +294,22 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    if let Commands::Update {
+        check,
+        target_version,
+        force,
+        json,
+        repo,
+    } = cli.command
+    {
+        return handle_update_command(UpdateOptions::from_cli(
+            check,
+            target_version,
+            force,
+            json,
+            repo,
+        ));
+    }
     let global_config = load_global_config(None);
     let db_path = resolve_db_path(cli.db, &global_config);
     let rules_md_path = resolve_rules_path(cli.rules_md);
@@ -596,6 +630,7 @@ fn run() -> Result<()> {
             let out = dispatch_hook(harness.into(), event.into(), raw, &dispatch)?;
             println!("{}", serde_json::to_string(&out)?);
         }
+        Commands::Update { .. } => unreachable!("update command handled before store open"),
         Commands::Mcp => {
             eprintln!(
                 "eling warning: `eling mcp` is deprecated and will be removed in a future release; use the `eling` CLI with hooks and the `eling` skill instead."

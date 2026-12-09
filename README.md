@@ -259,6 +259,10 @@ eling sleep --reembed --json
 
 # Permanently scrub a topic across all tables, indexes, and AGENTS.md
 eling forget "temporary staging token"
+
+# Check for and install prebuilt CLI updates in place (SHA-256 verified)
+eling update --check
+eling update
 ```
 
 ### 4. Fast-Path Directives in Natural Chat (EN + ID)
