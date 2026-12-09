@@ -20,6 +20,9 @@ Welcome to the official documentation for **Eling** (`v0.5.3`) — a local-first
 - **[README.md](../README.md)** — Project overview, feature highlights, and LongMemEval-S provider comparison.
 - **[GLOSSARY.md](../GLOSSARY.md)** — Canonical domain terminology (`Event`, `Memory Item`, `Scope URI`, `Space`, `Deterministic CRT`, `Lineage`, etc.).
 - **[LongMemEval-S Results](benchmarks/longmemeval/RESULTS.md)** — Reproducible retrieval recall metrics and receipts (`Hybrid 99.6% R@5`, `FTS-Only 98.0% R@5`).
+- **[LongMemEval-S E2E QA Results](benchmarks/longmemeval/E2E_RESULTS.md)** — End-to-end QA benchmark receipts (`92.2%` overall accuracy on full 500).
+- **[LoCoMo Results](benchmarks/locomo/RESULTS.md)** — Blind held-out retrieval benchmark receipts (`Hybrid 97.7% any@10`, `FTS-Only 96.1% any@10`).
+- **[Retrieval & E2E Latency](benchmarks/LATENCY.md)** — Verified p50/p95/p99 latency percentiles from committed CI receipts (pure recall, full-case ingest + recall, and E2E QA breakdown).
 
 ## Recommended Reading Paths
 

@@ -113,6 +113,19 @@ Evaluated out-of-the-box across all 10 multi-session conversations (`1,986` tota
 - **`eling` per-category E2E QA (`92.2%`, full 500):** `single-session-assistant` **100.0%**, `knowledge-update` **95.8%**, `single-session-user` **95.3%**, `temporal-reasoning` **94.5%**, `Abstention` **93.3%**, `single-session-preference` **90.0%**, `multi-session` **82.6%**.
 - **Transparency note:** E2E QA scores across providers use different answering models, context budgets, and judges and are not strictly apples-to-apples; `eling` publishes full per-question JSONL receipts ([`e2e-receipts.jsonl`](docs/benchmarks/longmemeval/receipts/e2e-receipts.jsonl)) and its reproducible CI workflow ([`.github/workflows/e2e-benchmark.yml`](.github/workflows/e2e-benchmark.yml)).
 
+### Retrieval Latency (CI Receipts, `ubuntu-latest` CPU)
+
+Computed directly from the committed GitHub Actions JSONL receipts (`top_k=50`, `sleep=false`, local CPU `llama-server` with `embeddinggemma-2` Q4_K_XL):
+
+| Workload & Scope | Mode | n | p50 (Median) | Mean | p95 | p99 | Source |
+|---|---|---:|---:|---:|---:|---:|---|
+| **Pure Recall** (LoCoMo, pre-ingested DB) | **FTS5-Only (`none`)** | 1,982 | **10 ms** | 8.9 ms | **11 ms** | 12 ms | [LATENCY.md](docs/benchmarks/LATENCY.md) |
+| **Pure Recall** (LoCoMo, pre-ingested DB) | **Hybrid (`embeddinggemma-2`)** | 1,982 | **51 ms** | 51.5 ms | **66 ms** | 72 ms | [LATENCY.md](docs/benchmarks/LATENCY.md) |
+| **Cold DB + Ingest (~48 sessions) + Recall** (LongMemEval-S) | **FTS5-Only (`none`)** | 500 | **96 ms** | 93.6 ms | **119 ms** | 123 ms | [LATENCY.md](docs/benchmarks/LATENCY.md) |
+| **Cold DB + Ingest (~48 sessions) + Recall** (LongMemEval-S) | **Hybrid (`embeddinggemma-2`)** | 500 | **150 ms** | 158.9 ms | **230 ms** | 274 ms | [LATENCY.md](docs/benchmarks/LATENCY.md) |
+
+- Full methodology, E2E QA answer/judge latency breakdown, real-world CLI startup notes, and a one-line verification script live in [`docs/benchmarks/LATENCY.md`](docs/benchmarks/LATENCY.md).
+
 ---
 
 ## Quick Start (For Humans)
