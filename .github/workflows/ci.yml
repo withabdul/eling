@@ -3,7 +3,23 @@ name: CI
 on:
   push:
     branches: [main, master]
+    paths-ignore:
+      - "*.md"
+      - "**/README.md"
+      - "docs/**"
+      - "skills/**"
+      - "LICENSE"
+      - "NOTICE"
+      - ".gitignore"
   pull_request:
+    paths-ignore:
+      - "*.md"
+      - "**/README.md"
+      - "docs/**"
+      - "skills/**"
+      - "LICENSE"
+      - "NOTICE"
+      - ".gitignore"
 
 env:
   CARGO_TERM_COLOR: always
