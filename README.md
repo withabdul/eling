@@ -33,6 +33,56 @@ Most AI memory tools either dump raw chat logs into prompts (burning tokens and 
 
 ---
 
+## Features
+
+| Category | Features |
+|---|---|
+| **Core & Privacy** | Local-First & Private · Offline-Ready & Zero Write Cost · Lightweight & Zero-Daemon |
+| **Memory & Recall** | Persistent Rules & Preferences · Natural Chat Memory (EN & ID) · High-Accuracy Recall · Time-Travel Recall |
+| **Cleanup & Control** | Automatic Background Cleanup · True, Permanent Forgetting · Full Human Control |
+| **Multi-Agent, Teams & Safety** | Cross-Agent Shared Memory · Project Isolation & Team Spaces · Conflict Detection & Provenance · Memory Safety & Anti-Poisoning |
+
+<details>
+<summary><strong>View detailed feature breakdown</strong></summary>
+
+### Core & Privacy
+
+| Feature | What It Does |
+|---|---|
+| **Local-First & Private** | Keeps all memories on your own machine in a single local database — no cloud account, external server, or vendor lock-in required. |
+| **Offline-Ready & Zero Write Cost** | Saves conversations and outcomes instantly without calling an AI model, avoiding extra API fees and slowdowns. |
+| **Lightweight & Zero-Daemon** | Runs as a single lightweight app with one-command setup and built-in updates — no Docker containers, heavy databases, or always-on background services to manage. |
+
+### Memory & Recall
+
+| Feature | What It Does |
+|---|---|
+| **Persistent Rules & Preferences** | Automatically keeps your coding rules and personal preferences pinned where your AI assistant reliably sees and follows them. |
+| **Natural Chat Memory (EN & ID)** | Tell your assistant to remember, prefer, or forget something directly in normal English or Indonesian conversation. |
+| **High-Accuracy Recall** | Finds both broad past discussions and exact details like error codes, file paths, or project decisions — even across long timelines. |
+| **Time-Travel Recall** | Lets you look up what was true at an earlier date without newer changes clouding past context. |
+
+### Cleanup & Control
+
+| Feature | What It Does |
+|---|---|
+| **Automatic Background Cleanup** | Quietly organizes memories while you are idle: turns vague dates like *"yesterday"* into exact dates, groups related notes, removes repeated noise, and fades stale clutter. |
+| **True, Permanent Forgetting** | Completely erases a topic or sensitive detail across history, search indexes, and saved rules so deleted information never resurfaces. |
+| **Full Human Control** | Review, edit, approve, or discard saved memories and resolve conflicting notes whenever you want to curate what stays. |
+
+### Multi-Agent, Teams & Safety
+
+| Feature | What It Does |
+|---|---|
+| **Cross-Agent Shared Memory** | Shares one unified memory across Antigravity, Codex CLI, Cursor, and OpenCode so switching tools does not reset what your assistant knows. |
+| **Project Isolation & Team Spaces** | Keeps memories separated per project by default, while letting teams share curated project knowledge without mixing in private personal notes. |
+| **Conflict Detection & Provenance** | Tracks who recorded each fact and when. If two memories disagree, both sides are shown clearly instead of silently overwriting one with the other. |
+| **Memory Safety & Anti-Poisoning** | Protects shared knowledge from bad or injected instructions by verifying critical rules and team facts before they take effect. |
+
+</details>
+
+---
+
 ## Architecture Overview
 
 ```mermaid
