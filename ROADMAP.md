@@ -63,7 +63,18 @@ Reduce read-time prompt context from ~28K tokens/query to **~6.1K–7.0K tokens/
 
 ---
 
-## 4. Centralized Server Mode (`eling serve`) & Docker Packaging — Later
+## 4. Write-Path Secret & Credential Redaction Layer — Planned
+
+Add a deterministic, zero-LLM secret redaction pass before writing L0 events (`append_event`, `Stop` transcript ingestion, and `PostToolUse` shell receipts/errors) so credentials accidentally typed in chat or shell arguments are masked before touching SQLite or downstream sleep consolidation.
+
+### Scope
+- **Pattern coverage:** `.env` key-value assignments, inline shell env vars (`API_KEY=xxx ...`, `DB_PASS=...`), bearer/basic auth headers, JWTs, common provider API tokens (`sk-...`, `ghp_...`, `AKIA...`, etc.), and database connection strings with embedded passwords (`postgres://user:pass@...`, `mysql://...`, `redis://...`).
+- **Write-path placement:** Run centrally before `store.append_event` (plus `format_tool_receipt` / `format_tool_failure_receipt` in `src/hooks/mod.rs`) so both hook-captured turns and manual `eling ingest` / `eling remember` benefit consistently.
+- **Safety defaults:** Enabled by default with deterministic `[REDACTED:<kind>]` placeholders, configurable allow/bypass rules for local debugging if needed, and zero impact on normal code/symbol recall.
+
+---
+
+## 5. Centralized Server Mode (`eling serve`) & Docker Packaging — Later
 
 Multi-user shared space HTTP server built on top of the local centralized `~/.eling/memory.db` schema (see [`docs/PLAN.md`](docs/PLAN.md)), paired with self-hosted Docker distribution:
 

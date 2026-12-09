@@ -204,3 +204,16 @@ eling review inspect item_abc123
 # 3. Pick a winner (optionally rewriting merged text)
 eling review resolve item_abc123 --content "Primary package manager is bun for all frontend and tooling scripts"
 ```
+
+---
+
+## 8. Local Data, Secrets & Privacy Handling
+
+By default, Eling runs **100% locally** against a single SQLite database (`~/.eling/memory.db`) on your machine with no background telemetry or cloud sync:
+
+- **What hooks capture:**
+  - `PostToolUse` does **not** capture `read_file` outputs or successful command `stdout`. It only records compact verification commands (e.g., `cargo test`, `pytest`, `bun test`) and truncated failure receipts (`CommandLine` + `error`, max 160 chars each).
+  - `Stop` ingests `user` and `assistant` turns from the session transcript (skipping raw `tool` role outputs) into L0 verbatim storage.
+- **Project isolation:** Each workspace resolves to its own `proj:<slug>` scope, keeping client repositories separate during recall unless you explicitly merge spaces via `read_spaces`.
+- **When remote LLM providers are enabled:** In default heuristic or local Ollama/llama-server mode, no memory leaves your machine. If you opt into a **remote LLM** for `eling sleep` or decision filtering, L0 turns captured via `Stop` are sent to that provider during consolidation—avoid pasting `.env` contents or sensitive client data directly into chat, or erase accidental captures immediately with `eling forget <query>`.
+- **Planned defense-in-depth:** Deterministic write-path secret redaction (`.env` assignments, inline `KEY=VAL`, tokens, connection strings) is tracked on the [Roadmap](../ROADMAP.md).
