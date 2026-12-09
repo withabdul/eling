@@ -76,7 +76,7 @@ Usage:
   irm https://raw.githubusercontent.com/withabdul/eling/main/install.ps1 | iex
 
 Options:
-  -Version <TAG|latest>       Install a specific release tag (e.g. v0.5.2) or latest
+  -Version <TAG|latest>       Install a specific release tag (e.g. v0.5.3) or latest
   -InstallDir <DIR>           Installation directory (default: %USERPROFILE%\.eling)
   -Harness <LIST>             Comma-separated harnesses to wire:
                               antigravity, codex, cursor, opencode, all, none
