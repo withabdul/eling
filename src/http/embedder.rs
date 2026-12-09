@@ -84,6 +84,22 @@ fn handle_embed_http_error(
     }
 }
 
+fn handle_embed_parse_error(
+    provider: &str,
+    err: impl std::fmt::Display,
+    fail_open: bool,
+    count: usize,
+) -> Result<Vec<Option<Vec<f32>>>> {
+    if fail_open {
+        eprintln!(
+            "eling warning: {provider} embedding response parse failed ({err}), continuing fail-open"
+        );
+        Ok(vec![None; count])
+    } else {
+        Err(ElingError::Embedding(err.to_string()))
+    }
+}
+
 const SLEEP_EMBED_DEFAULT_TIMEOUT_MS: u64 = 15_000;
 
 pub(crate) fn resolve_sleep_embed_timeout_ms(
@@ -238,17 +254,14 @@ impl OllamaEmbedder {
             input: inputs,
         };
         match self.agent.post(&url).send_json(&payload) {
-            Ok(mut resp) => {
-                let parsed: OllamaEmbedResponse = resp
-                    .body_mut()
-                    .read_json()
-                    .map_err(|e| ElingError::Embedding(e.to_string()))?;
-                Ok(finalize_embeddings(
+            Ok(mut resp) => match resp.body_mut().read_json::<OllamaEmbedResponse>() {
+                Ok(parsed) => Ok(finalize_embeddings(
                     parsed.embeddings,
                     inputs.len(),
                     self.target_dims,
-                ))
-            }
+                )),
+                Err(err) => handle_embed_parse_error("ollama", err, self.fail_open, inputs.len()),
+            },
             Err(err) => handle_embed_http_error("ollama", err, self.fail_open, inputs.len()),
         }
     }
@@ -293,6 +306,8 @@ struct OpenAiEmbedResponse {
 
 #[derive(Deserialize)]
 struct OpenAiEmbedItem {
+    #[serde(default)]
+    index: Option<usize>,
     embedding: Vec<f32>,
 }
 
@@ -329,14 +344,20 @@ impl OpenAiEmbedder {
             req = req.header("Authorization", format!("Bearer {key}"));
         }
         match req.send_json(&payload) {
-            Ok(mut resp) => {
-                let parsed: OpenAiEmbedResponse = resp
-                    .body_mut()
-                    .read_json()
-                    .map_err(|e| ElingError::Embedding(e.to_string()))?;
-                let vectors: Vec<Vec<f32>> = parsed.data.into_iter().map(|i| i.embedding).collect();
-                Ok(finalize_embeddings(vectors, inputs.len(), self.target_dims))
-            }
+            Ok(mut resp) => match resp.body_mut().read_json::<OpenAiEmbedResponse>() {
+                Ok(parsed) => {
+                    let mut indexed: Vec<(usize, Vec<f32>)> = parsed
+                        .data
+                        .into_iter()
+                        .enumerate()
+                        .map(|(pos, item)| (item.index.unwrap_or(pos), item.embedding))
+                        .collect();
+                    indexed.sort_by_key(|(idx, _)| *idx);
+                    let vectors: Vec<Vec<f32>> = indexed.into_iter().map(|(_, emb)| emb).collect();
+                    Ok(finalize_embeddings(vectors, inputs.len(), self.target_dims))
+                }
+                Err(err) => handle_embed_parse_error("openai", err, self.fail_open, inputs.len()),
+            },
             Err(err) => handle_embed_http_error("openai", err, self.fail_open, inputs.len()),
         }
     }

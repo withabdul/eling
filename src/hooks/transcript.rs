@@ -41,7 +41,6 @@ pub fn ingest_transcript_delta_with_author(
         None => buf.len(),
     };
     let slice = &buf[..last_newline];
-    let text = String::from_utf8_lossy(slice);
 
     let resolved_user_author = if user_author_id.trim().is_empty() {
         "me"
@@ -51,9 +50,10 @@ pub fn ingest_transcript_delta_with_author(
 
     let mut ingested = 0;
     let mut line_offset = cursor;
-    for raw_line in text.split_inclusive('\n') {
+    for raw_bytes in slice.split_inclusive(|&b| b == b'\n') {
         let current_offset = line_offset;
-        line_offset += raw_line.len() as u64;
+        line_offset += raw_bytes.len() as u64;
+        let raw_line = String::from_utf8_lossy(raw_bytes);
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             continue;
@@ -165,7 +165,6 @@ fn strip_xml_block(input: &str, tag: &str) -> String {
             let end = start + rel_end + close.len();
             out.replace_range(start..end, "");
         } else {
-            out.truncate(start);
             break;
         }
     }

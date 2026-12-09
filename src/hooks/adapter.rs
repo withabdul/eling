@@ -3,13 +3,15 @@ use serde_json::{json, Value};
 
 use crate::core::domain::ScopeUri;
 use crate::core::error::Result;
+use crate::core::fast_path::execute_fast_path_for_author;
 use crate::http::embedder::Embedder;
 use crate::store::MemoryStore;
 
+use super::transcript::sanitize_transcript_content;
 use super::{
     handle_post_tool_use, handle_pre_invocation, handle_session_start, handle_stop,
-    CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput, StopHookInput,
-    ToolCallPayload,
+    resolve_hook_context, CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput,
+    StopHookInput, ToolCallPayload,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,18 +161,23 @@ fn dispatch_cursor(
             Ok(json!({}))
         }
         HookEventKind::PreInvocation => {
-            let input = PreInvocationInput {
-                common,
-                invocation_num: Some(1),
-                initial_num_steps: Some(1),
-            };
-            let _ = handle_pre_invocation(
-                dispatch.store,
-                dispatch.embedder,
-                &input,
-                dispatch.ctx,
-                dispatch.scope_override,
-            )?;
+            let raw_input = common.last_user_input.as_deref().unwrap_or("");
+            let cleaned_input = sanitize_transcript_content(raw_input);
+            if !cleaned_input.is_empty() {
+                let resolved = resolve_hook_context(&common, dispatch.ctx, dispatch.scope_override);
+                let session_id = common
+                    .conversation_id
+                    .as_deref()
+                    .unwrap_or("default-session");
+                let _ = execute_fast_path_for_author(
+                    dispatch.store,
+                    &resolved.write_scope,
+                    session_id,
+                    &resolved.author_id,
+                    &cleaned_input,
+                    dispatch.ctx.rules_md_path.as_deref(),
+                )?;
+            }
             Ok(json!({ "continue": true }))
         }
         HookEventKind::Stop => {

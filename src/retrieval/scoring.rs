@@ -271,6 +271,7 @@ pub(super) fn select_and_pack_candidates(
     let mut seen_normalized: HashSet<String> = HashSet::new();
     let mut selected_tokens: Vec<(Option<String>, HashSet<String>)> = Vec::new();
     let mut curated_selected: Vec<ScoredCandidate> = Vec::new();
+    let mut raw_selected = 0usize;
 
     for loaded in loaded_active {
         let cand = loaded.candidate;
@@ -278,6 +279,9 @@ pub(super) fn select_and_pack_candidates(
             && cand.kind == CandidateKind::RawEvent
             && superseded_source_events.contains(&cand.id)
         {
+            continue;
+        }
+        if cand.kind == CandidateKind::RawEvent && raw_selected >= query.raw_slot_limit {
             continue;
         }
         let norm = normalize_dedupe_key(&cand.content);
@@ -298,6 +302,9 @@ pub(super) fn select_and_pack_candidates(
                 continue;
             }
         }
+        if cand.kind == CandidateKind::RawEvent {
+            raw_selected += 1;
+        }
         selected_tokens.push((loaded.session_id, tokens));
         curated_selected.push(cand);
         if curated_selected.len() >= query.limit {
@@ -309,10 +316,9 @@ pub(super) fn select_and_pack_candidates(
     let mut distilled_notes: Vec<ScoredCandidate> = Vec::new();
 
     for cand in curated_selected {
-        if cand.kind == CandidateKind::RawEvent && raw_evidence.len() < query.raw_slot_limit {
-            raw_evidence.push(cand);
-        } else {
-            distilled_notes.push(cand);
+        match cand.kind {
+            CandidateKind::RawEvent => raw_evidence.push(cand),
+            CandidateKind::CuratedItem => distilled_notes.push(cand),
         }
     }
 

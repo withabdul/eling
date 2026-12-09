@@ -1,5 +1,5 @@
 use chrono::{Duration, Utc};
-use rusqlite::{params, params_from_iter, OptionalExtension};
+use rusqlite::{params, params_from_iter, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -26,7 +26,7 @@ impl MemoryStore {
             return Ok(());
         }
         let now = now_iso8601();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare(
                 "INSERT OR IGNORE INTO conversation_injections (
@@ -93,7 +93,7 @@ impl MemoryStore {
         let expires_str = (now + Duration::seconds(ttl_secs.max(1)))
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let existing: Option<(i64, String)> = tx
             .query_row(
                 "SELECT owner_pid, expires_at FROM sleep_leases WHERE lease_key = ?1",
@@ -126,6 +126,19 @@ impl MemoryStore {
         )?;
         tx.commit()?;
         Ok(true)
+    }
+
+    pub fn renew_lease(&self, lease_key: &str, owner_pid: u32, ttl_secs: i64) -> Result<bool> {
+        let now = Utc::now();
+        let expires_str = (now + Duration::seconds(ttl_secs.max(1)))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let updated = self.conn.execute(
+            "UPDATE sleep_leases
+             SET expires_at = ?1
+             WHERE lease_key = ?2 AND owner_pid = ?3",
+            params![expires_str, lease_key, owner_pid as i64],
+        )?;
+        Ok(updated > 0)
     }
 
     pub fn release_lease(&self, lease_key: &str, owner_pid: u32) -> Result<()> {

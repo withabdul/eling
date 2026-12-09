@@ -299,7 +299,9 @@ impl<'a> McpServer<'a> {
             query.as_of = Some(as_of.to_string());
         }
         if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-            query.limit = (limit as usize).clamp(1, 50);
+            let clamped = (limit as usize).clamp(1, 50);
+            query.limit = clamped;
+            query.raw_slot_limit = clamped.div_ceil(2);
         }
         if let Some(recent) = args.get("recent_turns").and_then(Value::as_u64) {
             query.recent_turns_limit = (recent as usize).min(10);

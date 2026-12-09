@@ -550,12 +550,25 @@ pub fn normalize_vector(raw: &[f32], target_dims: Option<usize>) -> Vec<f32> {
         Some(dims) if dims > 0 && dims < raw.len() => &raw[..dims],
         _ => raw,
     };
-    let norm_sq: f32 = slice.iter().map(|v| v * v).sum();
-    if norm_sq <= f32::EPSILON {
-        return slice.to_vec();
+    let sanitized: Vec<f32> = slice
+        .iter()
+        .map(|&v| if v.is_finite() { v } else { 0.0 })
+        .collect();
+    let norm_sq: f64 = sanitized
+        .iter()
+        .map(|&v| {
+            let vf = f64::from(v);
+            vf * vf
+        })
+        .sum();
+    if !norm_sq.is_finite() || norm_sq <= f64::from(f32::EPSILON) {
+        return sanitized;
     }
     let inv_norm = norm_sq.sqrt().recip();
-    slice.iter().map(|v| v * inv_norm).collect()
+    sanitized
+        .into_iter()
+        .map(|v| (f64::from(v) * inv_norm) as f32)
+        .collect()
 }
 
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
@@ -566,16 +579,29 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     let mut norm_a = 0.0_f64;
     let mut norm_b = 0.0_f64;
     for (&a_val, &b_val) in a.iter().zip(b.iter()) {
-        let av = f64::from(a_val);
-        let bv = f64::from(b_val);
+        let av = if a_val.is_finite() {
+            f64::from(a_val)
+        } else {
+            0.0
+        };
+        let bv = if b_val.is_finite() {
+            f64::from(b_val)
+        } else {
+            0.0
+        };
         dot += av * bv;
         norm_a += av * av;
         norm_b += bv * bv;
     }
     let denom = (norm_a * norm_b).sqrt();
-    if denom <= f64::EPSILON {
+    if !denom.is_finite() || denom <= f64::EPSILON {
         0.0
     } else {
-        dot / denom
+        let sim = dot / denom;
+        if sim.is_finite() {
+            sim
+        } else {
+            0.0
+        }
     }
 }

@@ -184,3 +184,51 @@ fn sleep_embed_timeout_uses_batch_floor_and_respects_override() {
     assert_eq!(resolve_sleep_embed_timeout_ms(1_500, Some(30_000)), 30_000);
     assert_eq!(resolve_sleep_embed_timeout_ms(60_000, Some(5_000)), 5_000);
 }
+
+#[test]
+fn embedder_fail_open_handles_http_200_non_json_and_openai_sorts_by_index() -> Result<()> {
+    let (ollama_url, h_ollama) =
+        spawn_mock_http_server("200 OK", "<html>captive portal</html>".to_string());
+    let ollama = OllamaEmbedder::new(
+        ollama_url,
+        "embeddinggemma-2".to_string(),
+        None,
+        1_000,
+        true,
+    );
+    assert!(ollama.embed_query("hello")?.is_none());
+    let _ = h_ollama.join();
+
+    let (openai_bad_url, h_openai_bad) =
+        spawn_mock_http_server("200 OK", "<html>proxy error</html>".to_string());
+    let openai_open = OpenAiEmbedder::new(
+        openai_bad_url,
+        "text-embedding-3-small".to_string(),
+        None,
+        None,
+        1_000,
+        true,
+    );
+    assert!(openai_open.embed_query("hello")?.is_none());
+    let _ = h_openai_bad.join();
+
+    let (openai_idx_url, h_openai_idx) = spawn_mock_http_server(
+        "200 OK",
+        r#"{"data":[{"index":1,"embedding":[0.0,1.0]},{"index":0,"embedding":[1.0,0.0]}]}"#
+            .to_string(),
+    );
+    let openai = OpenAiEmbedder::new(
+        openai_idx_url,
+        "text-embedding-3-small".to_string(),
+        None,
+        None,
+        1_000,
+        false,
+    );
+    let docs = vec!["first".to_string(), "second".to_string()];
+    let vectors = openai.embed_documents(&docs)?;
+    assert_eq!(vectors[0].as_deref(), Some([1.0_f32, 0.0_f32].as_slice()));
+    assert_eq!(vectors[1].as_deref(), Some([0.0_f32, 1.0_f32].as_slice()));
+    let _ = h_openai_idx.join();
+    Ok(())
+}

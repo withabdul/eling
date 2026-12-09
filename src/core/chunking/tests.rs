@@ -64,3 +64,22 @@ fn keeps_short_single_turn_event_as_single_chunk() {
     assert!(!chunks[0].is_user_digest);
     assert_eq!(chunks[0].text, "SQLite WAL mode enabled");
 }
+
+#[test]
+fn strip_leading_iso_header_strips_only_valid_iso_and_handles_multibyte_utf8() {
+    let emoji = "[🔥 2026-12-08]\nhello";
+    let cjk = "[メモメモメモ]\nhello";
+    let bracket_note = "[2026 roadmap]\nhello";
+    let iso_dt = "[2026-12-08T10:00:00Z]\nhello";
+    let iso_date = "[2026-12-08]\nhello";
+
+    assert_eq!(strip_leading_iso_header(emoji), emoji);
+    assert_eq!(strip_leading_iso_header(cjk), cjk);
+    assert_eq!(strip_leading_iso_header(bracket_note), bracket_note);
+    assert_eq!(strip_leading_iso_header(iso_dt), "hello");
+    assert_eq!(strip_leading_iso_header(iso_date), "hello");
+
+    let chunks = chunk_event_content(emoji, None);
+    assert_eq!(chunks.len(), 1);
+    assert!(chunks[0].text.contains("hello"));
+}

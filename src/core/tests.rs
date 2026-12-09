@@ -230,6 +230,27 @@ fn normalize_vector_truncates_and_normalizes() {
 }
 
 #[test]
+fn vector_math_sanitizes_nan_and_infinity() {
+    let norm = normalize_vector(&[f32::NAN, 3.0, f32::INFINITY, 4.0], None);
+    assert!(norm.iter().all(|v| v.is_finite()));
+    assert_eq!(norm[0], 0.0);
+    assert!((norm[1] - 0.6).abs() < 1e-6);
+    assert_eq!(norm[2], 0.0);
+    assert!((norm[3] - 0.8).abs() < 1e-6);
+
+    let all_bad = normalize_vector(&[f32::NAN, f32::NEG_INFINITY], None);
+    assert_eq!(all_bad, vec![0.0, 0.0]);
+
+    let sim = cosine_similarity(&[f32::NAN, 1.0], &[0.0, 1.0]);
+    assert!(sim.is_finite());
+    assert!((sim - 1.0).abs() < 1e-6);
+    assert_eq!(
+        cosine_similarity(&[f32::NAN, f32::INFINITY], &[1.0, 1.0]),
+        0.0
+    );
+}
+
+#[test]
 fn meaningful_tokens_filters_english_and_indonesian_stopwords() {
     let tokens = meaningful_tokens("Always prefer dark editor theme dengan vim keybindings");
     assert!(!tokens.contains("always"));
@@ -245,4 +266,41 @@ fn jaccard_similarity_detects_topic_overlap() {
     let old_tokens = meaningful_tokens("I prefer dark editor theme with vim keybindings");
     let new_tokens = meaningful_tokens("I prefer light editor theme with vim keybindings");
     assert!(jaccard_similarity(&old_tokens, &new_tokens) >= SUPERSEDE_JACCARD_THRESHOLD);
+}
+
+#[test]
+fn expand_tilde_path_expands_home_prefixes_and_preserves_other_paths() {
+    use std::path::Path;
+
+    use crate::core::config::{expand_tilde_path, resolve_db_path, resolve_home_dir, GlobalConfig};
+
+    let Some(home) = resolve_home_dir() else {
+        return;
+    };
+    assert_eq!(expand_tilde_path(Path::new("~")), home);
+    assert_eq!(
+        expand_tilde_path(Path::new("~/.eling/memory.db")),
+        home.join(".eling").join("memory.db")
+    );
+    assert_eq!(
+        expand_tilde_path(Path::new("~\\.eling\\rules\\AGENTS.md")),
+        home.join(".eling").join("rules").join("AGENTS.md")
+    );
+    assert_eq!(
+        expand_tilde_path(Path::new("~other/memory.db")),
+        Path::new("~other/memory.db")
+    );
+
+    let cfg = GlobalConfig {
+        db_path: Some(Path::new("~/.eling/custom.db").to_path_buf()),
+        ..GlobalConfig::default()
+    };
+    assert_eq!(
+        resolve_db_path(None, &cfg),
+        home.join(".eling").join("custom.db")
+    );
+    assert_eq!(
+        resolve_db_path(Some(Path::new("~/.eling/override.db").to_path_buf()), &cfg),
+        home.join(".eling").join("override.db")
+    );
 }

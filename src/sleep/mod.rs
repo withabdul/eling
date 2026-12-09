@@ -14,7 +14,7 @@ use crate::core::domain::{
     now_iso8601, ActorRole, CandidateKind, ItemType, MemoryEvent, NewMemoryItem, RelationKind,
     ScopeUri, VerificationStatus,
 };
-use crate::core::error::Result;
+use crate::core::error::{ElingError, Result};
 use crate::core::fast_path::sync_standing_rules_file;
 use crate::core::governance::{
     detect_poisoning_pattern, requires_shared_verification, resolve_crt_conflict, trust_domain_key,
@@ -159,14 +159,14 @@ impl<'a> SleepConsolidator<'a> {
             });
         }
 
-        let outcome = self.execute_cycle();
+        let outcome = self.execute_cycle(owner_pid);
         if let Err(err) = self.store.release_lease(SLEEP_LEASE_KEY, owner_pid) {
             eprintln!("eling warning: failed to release sleep lease: {err}");
         }
         outcome
     }
 
-    fn execute_cycle(&self) -> Result<SleepReport> {
+    fn execute_cycle(&self, owner_pid: u32) -> Result<SleepReport> {
         let mut report = SleepReport {
             acquired_lease: true,
             ..SleepReport::default()
@@ -372,7 +372,7 @@ impl<'a> SleepConsolidator<'a> {
                     Vec::new()
                 };
 
-                let inserted = self.store.insert_item(NewMemoryItem {
+                let inserted = match self.store.insert_item(NewMemoryItem {
                     item_type,
                     scope_uri: scope_uri.clone(),
                     author_id,
@@ -383,7 +383,14 @@ impl<'a> SleepConsolidator<'a> {
                     supersedes_id: supersedes_id.clone(),
                     confidence: candidate.confidence.clamp(0.0, 1.0),
                     verification_status: verification,
-                })?;
+                }) {
+                    Ok(item) => item,
+                    Err(ElingError::InvalidInput(msg)) => {
+                        eprintln!("eling warning: skipping invalid consolidated item: {msg}");
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
                 report.items_created += 1;
 
                 if let Some(ref existing_id) = contested_with_id {
@@ -460,7 +467,16 @@ impl<'a> SleepConsolidator<'a> {
             let request_batch_size = self.config.embed_request_batch_size.max(1);
             let is_gemma = self.embedder.model_name().to_lowercase().contains("gemma");
             let mut consecutive_failures = 0usize;
-            for batch in unembedded.chunks(request_batch_size) {
+            for (batch_idx, batch) in unembedded.chunks(request_batch_size).enumerate() {
+                if batch_idx > 0 {
+                    if let Err(err) = self.store.renew_lease(
+                        SLEEP_LEASE_KEY,
+                        owner_pid,
+                        self.config.lease_ttl_secs,
+                    ) {
+                        eprintln!("eling warning: failed to renew sleep lease: {err}");
+                    }
+                }
                 let texts: Vec<String> = batch.iter().map(|(_, _, _, t)| t.clone()).collect();
                 let vectors = self.embedder.embed_documents(&texts)?;
                 let mut batch_hits = 0usize;

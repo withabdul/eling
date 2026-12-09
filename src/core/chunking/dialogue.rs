@@ -1,3 +1,5 @@
+use crate::core::domain::parse_iso8601;
+
 use super::split::{split_long_text, truncate_on_word};
 use super::{
     EMBED_ASSISTANT_HEAD_CHARS, EMBED_ASSISTANT_TAIL_CHARS, MAX_CHUNK_CHARS, MIN_MERGE_CHARS,
@@ -24,14 +26,15 @@ pub(super) struct TurnExchange {
 }
 
 pub(super) fn strip_leading_iso_header(text: &str) -> &str {
-    if let Some(first_newline) = text.find('\n') {
-        let first_line = text[..first_newline].trim();
-        if first_line.starts_with('[')
-            && first_line.ends_with(']')
-            && first_line.len() >= 12
-            && first_line[1..5].bytes().all(|b| b.is_ascii_digit())
-        {
-            return text[first_newline + 1..].trim();
+    if let Some((first_line, rest)) = text.split_once('\n') {
+        let trimmed = first_line.trim();
+        if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let candidate = inner.trim();
+            let is_iso = parse_iso8601(candidate).is_some()
+                || chrono::NaiveDate::parse_from_str(candidate, "%Y-%m-%d").is_ok();
+            if is_iso {
+                return rest.trim();
+            }
         }
     }
     text

@@ -27,7 +27,7 @@ Most AI memory tools either dump raw chat logs into prompts (burning tokens and 
 
 1. **Never lose raw facts (`$0` write cost):** Every turn and verified tool receipt is stored verbatim in a local SQLite (`WAL`) database with an ISO-8601 timestamp and SHA-256 hash — zero LLM calls on the write path.
 2. **Remember rules where models actually obey them:** Standing rules and user preferences are rendered into a compact static block (`rules/AGENTS.md`, <180 lines / <20 KB) placed at the top of the prompt for high compliance and prompt-cache reuse.
-3. **Recall from 3 complementary paths:** Full-text BM25 (`FTS5`), local dense embeddings (`EmbeddingGemma 2` via Ollama/OpenAI-compatible API or optional local ONNX), and 1-to-2-hop entity graph traversal — fused with Reciprocal Rank Fusion (`k=60`), Selective Query Expansion (SQE), and exact literal `grep` fallback for code symbols and error codes.
+3. **Recall from 3 complementary paths:** Full-text BM25 (`FTS5`), local dense embeddings (`EmbeddingGemma 2` via Ollama/OpenAI-compatible API or optional local ONNX), and 1-to-2-hop entity graph traversal — fused with Reciprocal Rank Fusion (`k=20`), Selective Query Expansion (SQE), and exact literal `grep` fallback for code symbols and error codes.
 4. **Consolidate while idle (One-Shot Sleep):** An ephemeral detached background worker runs under a PID+TTL lease lock to anchor relative dates to ISO-8601, cluster and prune repeated tool failures, fold same-day related episodic notes, decay unused stale items, backfill embeddings, and exit immediately.
 5. **Truly forget on command:** Saying *"Forget X"* or *"Lupakan X"* permanently scrubs matching raw events, derived items (with lineage repair), FTS5 rows, vectors, graph links, and `rules/AGENTS.md`.
 
@@ -47,7 +47,7 @@ flowchart TD
     Sleep --> Rules["Static Standing Rules\nrules/AGENTS.md (<180 lines)"]
     Sleep --> L1["L1: Curated Memory Items\nsupersedes_id • source_event_ids • status"]
 
-    Query["Query / PreInvocation Hook"] --> RRF["3-Path Hybrid Recall + RRF (k=60)\n+ SQE + Literal Grep Fallback + Near-Dedupe"]
+    Query["Query / PreInvocation Hook"] --> RRF["3-Path Hybrid Recall + RRF (k=20)\n+ SQE + Literal Grep Fallback + Near-Dedupe"]
     FTS & VEC & GRAPH & L1 --> RRF
     Rules & RRF --> Render["Chronological Context Renderer\nStanding Rules -> Evidence -> Contested -> Recent -> Guardrail"]
 ```

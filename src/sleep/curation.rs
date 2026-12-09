@@ -5,7 +5,7 @@ use crate::core::domain::{
     cosine_similarity, now_iso8601, ActorRole, ItemType, MemoryEvent, MemoryItem, NewMemoryItem,
     RelationKind, ScopeUri, VerificationStatus,
 };
-use crate::core::error::Result;
+use crate::core::error::{ElingError, Result};
 use crate::core::similarity::{jaccard_similarity, meaningful_tokens};
 use crate::http::llm::LlmConsolidationClient;
 use crate::sleep::heuristic::{is_routine_tool_receipt, is_salient_episodic_note};
@@ -68,7 +68,7 @@ pub fn cluster_and_prune_tool_failures(store: &MemoryStore) -> Result<(usize, us
                 })
                 .map(|skill| skill.id.clone());
 
-            store.insert_item(NewMemoryItem {
+            match store.insert_item(NewMemoryItem {
                 item_type: ItemType::ProceduralSkill,
                 scope_uri: scope.clone(),
                 author_id: latest.author_id.clone(),
@@ -79,7 +79,14 @@ pub fn cluster_and_prune_tool_failures(store: &MemoryStore) -> Result<(usize, us
                 supersedes_id,
                 confidence: 0.92,
                 verification_status: VerificationStatus::ToolVerified,
-            })?;
+            }) {
+                Ok(_) => {}
+                Err(ElingError::InvalidInput(msg)) => {
+                    eprintln!("eling warning: skipping invalid failure skill item: {msg}");
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
             distilled_count += 1;
 
             let prune_ids: Vec<String> = cluster
@@ -233,7 +240,7 @@ pub fn fold_episodic_notes_with_options(
                 .last()
                 .map(|i| i.author_id.clone())
                 .unwrap_or_else(|| "me".to_string());
-            let folded_item = store.insert_item(NewMemoryItem {
+            let folded_item = match store.insert_item(NewMemoryItem {
                 item_type: ItemType::EpisodicNote,
                 scope_uri: scope.clone(),
                 author_id: primary_author,
@@ -244,7 +251,14 @@ pub fn fold_episodic_notes_with_options(
                 supersedes_id: None,
                 confidence: max_conf.clamp(0.0, 1.0),
                 verification_status: best_verif,
-            })?;
+            }) {
+                Ok(item) => item,
+                Err(ElingError::InvalidInput(msg)) => {
+                    eprintln!("eling warning: skipping invalid folded episodic note: {msg}");
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
 
             total_folded += store.supersede_items(&old_ids, &folded_item.id, &scope, &now)?;
 

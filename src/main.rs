@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use cli_review::{handle_review_command, ReviewCommands};
 use cli_status::handle_status_command;
 use eling::core::config::{
-    default_eling_dir, load_global_config, resolve_context, resolve_db_path,
+    default_eling_dir, expand_tilde_path, load_global_config, resolve_context, resolve_db_path,
     write_workspace_config, ResolvedContext, WorkspaceConfig, DEFAULT_SPACE,
 };
 use eling::core::domain::{
@@ -395,6 +395,7 @@ fn run() -> Result<()> {
             req.author_filter = author_filter;
             req.as_of = as_of;
             req.limit = limit;
+            req.raw_slot_limit = limit.div_ceil(2);
             req.recent_turns_limit = recent;
             let result = retriever.recall(&req)?;
             if json {
@@ -630,12 +631,16 @@ fn run() -> Result<()> {
 }
 
 fn resolve_rules_path(explicit: Option<PathBuf>) -> Option<PathBuf> {
-    if explicit.is_some() {
-        return explicit;
+    if let Some(path) = explicit {
+        return Some(expand_tilde_path(&path));
     }
     if let Ok(plugin_root) = std::env::var("PLUGIN_ROOT") {
         if !plugin_root.trim().is_empty() {
-            return Some(PathBuf::from(plugin_root).join("rules").join("AGENTS.md"));
+            return Some(
+                expand_tilde_path(&PathBuf::from(plugin_root))
+                    .join("rules")
+                    .join("AGENTS.md"),
+            );
         }
     }
     default_eling_dir().map(|dir| dir.join("AGENTS.md"))

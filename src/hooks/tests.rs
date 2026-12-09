@@ -61,3 +61,129 @@ fn format_tool_receipt_only_matches_actual_verification_commands() {
         );
     }
 }
+
+struct PanicEmbedder;
+
+impl Embedder for PanicEmbedder {
+    fn model_name(&self) -> &str {
+        "panic-embedder"
+    }
+
+    fn embed_query(&self, _text: &str) -> Result<Option<Vec<f32>>> {
+        panic!("cursor pre-invocation must not invoke embedder");
+    }
+
+    fn embed_documents(&self, _texts: &[String]) -> Result<Vec<Option<Vec<f32>>>> {
+        panic!("cursor pre-invocation must not invoke embedder");
+    }
+}
+
+#[test]
+fn cursor_pre_invocation_runs_fast_path_without_recall_or_injection_writes() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    store.append_event(NewEvent {
+        session_id: "seed".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "me".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "Existing database fact about sqlite wal mode".to_string(),
+        occurred_at: None,
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+
+    let mut ctx = HookContext::new(PathBuf::from("unused.db"), None);
+    ctx.spawn_sleep = false;
+    let dispatch = HookDispatch {
+        store: &store,
+        embedder: &PanicEmbedder,
+        ctx: &ctx,
+        scope_override: Some(&scope),
+    };
+
+    let query_payload = serde_json::json!({
+        "conversation_id": "conv-cursor-1",
+        "prompt": "What database mode are we using?"
+    })
+    .to_string();
+    let out = dispatch_hook(
+        HookHarness::Cursor,
+        HookEventKind::PreInvocation,
+        &query_payload,
+        &dispatch,
+    )?;
+    assert_eq!(out, serde_json::json!({ "continue": true }));
+    assert!(store.get_injected_ids("conv-cursor-1")?.is_empty());
+
+    let remember_payload = serde_json::json!({
+        "conversation_id": "conv-cursor-1",
+        "prompt": "Remember that we always run bun test before pushing"
+    })
+    .to_string();
+    let out2 = dispatch_hook(
+        HookHarness::Cursor,
+        HookEventKind::PreInvocation,
+        &remember_payload,
+        &dispatch,
+    )?;
+    assert_eq!(out2, serde_json::json!({ "continue": true }));
+    assert!(store.get_injected_ids("conv-cursor-1")?.is_empty());
+    let rules = store.list_all_active_standing_rules(10)?;
+    assert_eq!(rules.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn sanitize_transcript_preserves_text_after_unclosed_xml_tag() {
+    let input = "Check <SYSTEM_MESSAGE> format in logs and keep this tail";
+    assert_eq!(sanitize_transcript_content(input), input);
+
+    let paired = "Before <SYSTEM_MESSAGE>hidden</SYSTEM_MESSAGE> After";
+    assert_eq!(sanitize_transcript_content(paired), "Before  After");
+}
+
+#[test]
+fn transcript_delta_tracks_raw_byte_offsets_across_invalid_utf8() -> Result<()> {
+    use std::io::Write;
+
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transcript.jsonl");
+
+    let mut line1 = b"{\"role\":\"user\",\"content\":\"bad ".to_vec();
+    line1.push(0xFF);
+    line1.extend_from_slice(b" utf8\"}\n");
+    let line2 = b"{\"role\":\"user\",\"content\":\"second clean line\"}\n";
+    let expected_line2_offset = line1.len() as u64;
+
+    {
+        let mut f = std::fs::File::create(&path)?;
+        f.write_all(&line1)?;
+        f.write_all(line2)?;
+    }
+
+    let ingested = ingest_transcript_delta(
+        &store,
+        path.to_str().expect("utf8 path"),
+        "sess-utf8",
+        &scope,
+    )?;
+    assert_eq!(ingested, 2);
+
+    let expected_key = format!("sess-utf8:offset:{expected_line2_offset}");
+    let dup = store.append_event(NewEvent {
+        session_id: "sess-utf8".to_string(),
+        scope_uri: scope,
+        author_id: "me".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "second clean line".to_string(),
+        occurred_at: None,
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: Some(expected_key),
+    })?;
+    assert_eq!(dup.content_raw, "second clean line");
+    assert_eq!(store.store_stats(None)?.events_total, 2);
+    Ok(())
+}

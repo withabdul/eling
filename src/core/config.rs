@@ -107,16 +107,36 @@ pub fn write_workspace_config(dir: &Path, config: &WorkspaceConfig) -> Result<Pa
     Ok(path)
 }
 
+pub fn expand_tilde_path(path: &Path) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    let Some(home) = resolve_home_dir() else {
+        return path.to_path_buf();
+    };
+    if raw == "~" {
+        return home;
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        let mut out = home;
+        for part in rest.split(['/', '\\']).filter(|s| !s.is_empty()) {
+            out.push(part);
+        }
+        return out;
+    }
+    path.to_path_buf()
+}
+
 pub fn resolve_db_path(explicit: Option<PathBuf>, global: &GlobalConfig) -> PathBuf {
     if let Some(path) = explicit {
-        return path;
+        return expand_tilde_path(&path);
     }
     if let Some(path) = global
         .db_path
         .as_ref()
         .filter(|p| !p.as_os_str().is_empty())
     {
-        return path.clone();
+        return expand_tilde_path(path);
     }
     default_central_db_path()
 }

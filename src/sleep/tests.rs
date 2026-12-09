@@ -274,3 +274,62 @@ fn sleep_reembed_clears_existing_vectors_and_backfills_all() -> Result<()> {
     assert_eq!(report.vectors_backfilled, 1);
     Ok(())
 }
+
+struct MixedValidityLlm;
+
+impl LlmConsolidationClient for MixedValidityLlm {
+    fn extract_items(
+        &self,
+        events: &[crate::core::domain::MemoryEvent],
+    ) -> Result<Vec<crate::http::llm::ExtractedCandidate>> {
+        let src = events.first().map(|e| e.id.clone()).unwrap_or_default();
+        Ok(vec![
+            crate::http::llm::ExtractedCandidate {
+                item_type: ItemType::SemanticFact,
+                content: "   ".to_string(),
+                source_event_ids: vec![src.clone()],
+                valid_from: None,
+                supersedes_hint: None,
+                confidence: 0.9,
+                entities: vec![],
+            },
+            crate::http::llm::ExtractedCandidate {
+                item_type: ItemType::SemanticFact,
+                content: "Database uses SQLite WAL mode for local writes".to_string(),
+                source_event_ids: vec![src],
+                valid_from: None,
+                supersedes_hint: None,
+                confidence: 0.9,
+                entities: vec![],
+            },
+        ])
+    }
+}
+
+#[test]
+fn sleep_isolates_invalid_candidate_without_aborting_cycle() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "me".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "Database uses SQLite WAL mode for local writes".to_string(),
+        occurred_at: None,
+        verification_status: VerificationStatus::UserConfirmed,
+        idempotency_key: None,
+    })?;
+
+    let embedder = RecordingEmbedder::new(vec![]);
+    let llm = MixedValidityLlm;
+    let config = ConsolidatorConfig::new(scope, None);
+    let consolidator = SleepConsolidator::new(&store, &llm, &embedder, config);
+
+    let report = consolidator.run_once(7, |_| false)?;
+    assert!(report.acquired_lease);
+    assert_eq!(report.items_created, 1);
+    assert_eq!(report.events_processed, 1);
+    assert_eq!(store.list_unconsolidated_events(10)?.len(), 0);
+    Ok(())
+}

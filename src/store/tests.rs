@@ -196,3 +196,36 @@ fn migrate_schema_upgrades_v1_database_and_backfills_actor_role() -> Result<()> 
     assert_eq!(item.author_id, "me");
     Ok(())
 }
+
+#[test]
+fn concurrent_lease_acquisition_serializes_cleanly_and_supports_renewal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("lease.db");
+    let _init = MemoryStore::open(&db_path)?;
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let mut handles = Vec::new();
+    for idx in 0..4u32 {
+        let path = db_path.clone();
+        let b = std::sync::Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || -> Result<bool> {
+            let store = MemoryStore::open(&path)?;
+            b.wait();
+            store.try_acquire_lease("sleep_consolidator", 1000 + idx, 180, |_| true)
+        }));
+    }
+
+    let mut acquired = 0usize;
+    for handle in handles {
+        if handle.join().expect("thread joined")? {
+            acquired += 1;
+        }
+    }
+    assert_eq!(acquired, 1);
+
+    let store = MemoryStore::open(&db_path)?;
+    assert!(store.try_acquire_lease("renew_key", 42, 60, |_| true)?);
+    assert!(store.renew_lease("renew_key", 42, 180)?);
+    assert!(!store.renew_lease("renew_key", 99, 180)?);
+    Ok(())
+}
