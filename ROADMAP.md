@@ -44,6 +44,30 @@ Native integration for Nous Research's **Hermes Agent** using its `MemoryProvide
 
 ---
 
-## 3. Centralized Server Mode — Later
+## 3. Dialogue-Aware Focused Context Packing (Zero-LLM Token Reduction) — Planned
 
-- Multi-user shared space sync server mode built on top of the local centralized `~/.eling/memory.db` schema (see [`docs/PLAN.md`](docs/PLAN.md)).
+Reduce read-time prompt context from ~28K tokens/query to **~6.1K–7.0K tokens/query (-75% to -78%)** while preserving `eling`'s `$0` write-time LLM architecture and verbatim L0 ledger.
+
+### Motivation & Offline Simulation Findings (LongMemEval-S, N=500)
+- In top-10 retrieved LongMemEval-S sessions (~130K chars / ~28.1K prompt tokens), **88.5%** (`113K chars`) consists of verbose `Assistant:` turns, while all `User:` turns across all 10 sessions total only **11.5%** (`14.7K chars` / ~3.2K tokens).
+- Ground-truth `has_answer` turns sit **93.9%** in `User:` turns (838/892) and **6.1%** in `Assistant:` turns (54/892, primarily `single-session-assistant`).
+- Naive exchange pruning that drops non-matching `User:` turns severely degrades recall (`multi-session` drops to 69.6%, `single-session-preference` to 63.3%) because semantically retrieved user facts often lack exact keyword overlap.
+- Keeping all `User:` turns plus deterministically selecting the top-N query-relevant `Assistant:` turns (IDF-weighted lexical coverage + proper noun boost + retrieval rank prior) achieves:
+  - **Top-6 `Assistant:` turns:** ~27.7K chars (**~6.1K tokens/query, -78%**), **99.9%** `turnCov` / **99.8%** `turnAll`.
+  - **Top-8 `Assistant:` turns / 32K char budget:** ~31.8K–32.0K chars (**~7.0K tokens/query, -75%**), **100.0%** `turnCov` / **100.0%** `turnAll` (zero gold turns lost across all 500 cases).
+
+### Planned Implementation
+- Add a deterministic dialogue-aware context packer in `src/retrieval/` (reusing `parse_dialogue_turns` / `group_turns_into_exchanges` from `src/core/chunking/` and `content_tokens` / `proper_noun_tokens` / `idf_weighted_coverage` from `src/retrieval/expand.rs`).
+- Leave non-dialogue raw records (logs, notes, tool receipts) intact; apply focused assistant-turn selection only to multi-turn dialogue records exceeding a length threshold.
+- Wire into `eling recall` / hook context rendering (optional or budgeted) and `examples/bench_longmemeval` (`--qa-focus-mode` / `--qa-max-assistant-turns` or `--qa-max-context-chars` budget) and re-run blind E2E LongMemEval-S CI to verify QA accuracy + token reduction.
+
+---
+
+## 4. Centralized Server Mode (`eling serve`) & Docker Packaging — Later
+
+Multi-user shared space HTTP server built on top of the local centralized `~/.eling/memory.db` schema (see [`docs/PLAN.md`](docs/PLAN.md)), paired with self-hosted Docker distribution:
+
+- **HTTP Server (`eling serve`):** lightweight HTTP API exposing core operations (`/health`, `/v1/ingest`, `/v1/remember`, `/v1/recall`, `/v1/grep`, `/v1/timeline`, `/v1/status`, `/v1/sleep`) over SQLite WAL, with bearer-token auth and existing `space`, `author`, and provenance isolation.
+- **Remote CLI Client Mode:** optional `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` configuration so existing CLI commands and harness hooks can talk to a shared `eling serve` instance without changing agent workflows.
+- **Docker Packaging:** multi-stage `Dockerfile` + `.dockerignore` with a persistent `/data` volume (`ELING_DB_PATH=/data/memory.db`) and a `docker-compose.yml` template (including an optional `ollama` / `llama-server` sidecar profile for local embeddings).
+- **CI Verification & Publishing:** build and smoke-test the container in GitHub Actions (`ubuntu-latest`, verifying `eling serve` startup, `/health`, and write/recall round-trip) and publish multi-arch (`linux/amd64`, `linux/arm64`) images to GHCR on `v*` tags in [`.github/workflows/release.yml`](.github/workflows/release.yml).
