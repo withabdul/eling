@@ -1,5 +1,4 @@
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -144,7 +143,7 @@ pub(super) fn replace_executable(staged_binary: &Path, target_exe: &Path) -> Res
         if had_existing {
             if let Err(err) = fs::rename(target_exe, &backup_exe) {
                 let _ = fs::remove_file(&staging_target);
-                return Err(ElingError::Io(io::Error::new(
+                return Err(ElingError::Io(std::io::Error::new(
                     err.kind(),
                     format!(
                         "could not move running binary {} aside for replacement: {err}",

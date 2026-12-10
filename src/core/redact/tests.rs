@@ -69,6 +69,7 @@ if token == \"expected_val\" { return true; }\n\
 struct Cfg { api_key: Option<String>, max_tokens: usize }\n\
 NODE_ENV=production PORT=8080 RUST_LOG=debug MAX_TOKENS=4096\n\
 API_KEY=$OPENAI_API_KEY DB_PASS=<your-password> SECRET=changeme\n\
+Cross-project sentinel token: E_ALPHA_BETA_42 and env secret: STRIPE_SECRET_KEY\n\
 The basic architecture uses bearer authentication for endpoints.";
     let out = redact_text(input);
     assert!(!out.was_redacted(), "unexpected redaction: {}", out.text);

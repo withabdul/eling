@@ -252,7 +252,10 @@ fn should_redact_assigned_value(
         if trimmed.len() < 6 || TYPE_OR_PROSE_WORDS.contains(&lower.as_str()) {
             return false;
         }
-        if !key_was_quoted && is_ambiguous_prose_key(key) && !has_non_alpha_or_mixed(trimmed) {
+        if !key_was_quoted
+            && is_ambiguous_prose_key(key)
+            && (!has_non_alpha_or_mixed(trimmed) || is_upper_snake_identifier(trimmed))
+        {
             return false;
         }
     } else if (!was_quoted && trimmed.len() < 4) || (was_quoted && trimmed.len() < 3) {
@@ -284,6 +287,17 @@ fn has_non_alpha_or_mixed(value: &str) -> bool {
         )
     });
     has_digit || (has_upper && has_lower) || has_sym
+}
+
+fn is_upper_snake_identifier(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_uppercase()
+        && bytes.contains(&b'_')
+        && !bytes.ends_with(b"_")
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
 }
 
 fn looks_like_code_expression(value: &str) -> bool {
