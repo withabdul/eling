@@ -116,7 +116,7 @@ flowchart TD
 | **Retrieval Pipeline** | FTS5 BM25 + Local Embeddings + Entity Graph + RRF + SQE + Literal Grep | ChromaDB dense vectors + hybrid heuristics (+ optional LLM reranker) | Semantic + BM25 + Entity + Temporal rank fusion | Semantic + hybrid search injecting raw source chunks |
 | **Fully Offline / Zero-API** | **Yes** (FTS-only or local `embeddinggemma-2` / ONNX) | **Yes** (Raw / Hybrid modes) | Partial (requires local LLM + embedder + vector DB) | Cloud-first API |
 | **Hard-Scrub Unlearning** | **Transactional scrub** across L0, L1, FTS5, vectors, graph, `AGENTS.md` | Delete / re-index | API delete | Versioning (`updates`/`extends`/`derives`) + delete |
-| **Coding Agent Integration** | Multi-harness MCP server + CLI + hooks (Antigravity, Codex, Cursor, OpenCode) + `AGENTS.md` | MCP server + CLI | SDK + MCP integrations | API + SDK + MCP |
+| **Coding Agent Integration** | Multi-harness CLI + hooks/plugins (Antigravity, Codex, Cursor, OpenCode, Hermes Agent) + `AGENTS.md` | MCP server + CLI | SDK + MCP integrations | API + SDK + MCP |
 | **License** | Apache-2.0 | MIT | Apache-2.0 (OSS) / Proprietary (Platform v3) | MIT (OSS repo) / Managed SaaS |
 
 ### LongMemEval-S (500 Questions)
@@ -243,15 +243,23 @@ Install the [`eling` skill](skills/eling/SKILL.md) across Antigravity, Codex CLI
 npx skills@latest add withabdul/eling
 ```
 
-#### Multi-Harness Standalone (`Codex CLI`, `Cursor`, `OpenCode`, Any MCP Client)
+#### Multi-Harness Standalone (`Hermes Agent`, `Antigravity`, `Codex CLI`, `Cursor`, `OpenCode`, Any MCP Client)
 
-Download `eling-cli-<target>.zip` (or `.tar.gz`), extract into `~/.eling/` (binary at `~/.eling/bin/eling` or `%USERPROFILE%\.eling\bin\eling.exe`), add `~/.eling/bin` to your `PATH`, and copy the matching template from `~/.eling/integrations/`:
+Once `eling` is on your `PATH`, install any harness integration directly from the CLI (all templates are embedded in the binary):
+
+```bash
+eling integrations install hermes              # installs plugin + sets memory.provider in ~/.hermes/config.yaml
+eling integrations install codex cursor        # wires hooks.json safely
+eling integrations install all                 # installs every supported harness
+eling integrations list                        # inspect installed status
+```
 
 | Harness | Config Templates | Hook Adapter / Integration |
 |---|---|---|
 | **Codex CLI** | `integrations/codex/hooks.json` | `eling hook --harness codex <event>` + `npx skills@latest add withabdul/eling` + `AGENTS.md` (legacy MCP deprecated) |
 | **Cursor** | `integrations/cursor/hooks.json` | `eling hook --harness cursor <event>` + `npx skills@latest add withabdul/eling` (legacy MCP deprecated) |
 | **OpenCode** | `integrations/opencode/eling-plugin.ts` | Thin Bun lifecycle plugin + `npx skills@latest add withabdul/eling` + `AGENTS.md` (legacy MCP deprecated) |
+| **Hermes Agent** | `integrations/hermes/` | Zero-dependency Python `MemoryProvider` plugin (`eling hook --harness hermes <event>`) + frozen `AGENTS.md` + optional `expose_tools` |
 | **Any MCP Client *(Deprecated)*** | `integrations/mcp/generic.json` | Legacy stdio MCP fallback (`eling mcp`) for clients without shell access |
 
 ### 3. Use Directly via CLI
@@ -440,7 +448,7 @@ src/
 │   └── tools.rs         # MCP tool JSON schemas
 └── main.rs              # CLI entry point (ingest, recall, grep, forget, timeline, sleep, hook, mcp)
 
-integrations/            # Ready-to-use configs for Codex CLI, Cursor, OpenCode, and generic MCP clients
+integrations/            # Ready-to-use configs/plugins for Codex CLI, Cursor, OpenCode, Hermes Agent, and generic MCP clients
 
 tests/
 ├── core_tests.rs        # Store, retrieval, fast-path, sleep curation, hooks, and MCP tests
@@ -459,7 +467,7 @@ Detailed guides live in [`docs/`](docs/README.md):
 - **[Retrieval & Sleep Pipeline](docs/retrieval-and-sleep.md)** — 3-path hybrid recall, scoring formulas, time-travel, delta injection, one-shot sleep consolidation, Decisions API, and hard-scrub unlearning.
 - **[Spaces, Provenance & Governance](docs/spaces-and-governance.md)** — Scope URIs, Write-Single / Read-Merge, author trust decay, verifier-gated shared writes, anti-poisoning, Deterministic CRT, and manual curation.
 - **[CLI & MCP Reference](docs/cli-and-mcp.md)** — Full CLI flags/subcommands and all 8 JSON-RPC 2.0 stdio MCP tools (`eling mcp`).
-- **[Harness Integrations](docs/integrations.md)** — Antigravity, Codex CLI, Cursor, OpenCode, generic MCP clients, and lifecycle hook protocols.
+- **[Harness Integrations](docs/integrations.md)** — Antigravity, Codex CLI, Cursor, OpenCode, Hermes Agent, generic MCP clients, and lifecycle hook protocols.
 - **[Configuration & Troubleshooting](docs/configuration.md)** — `~/.eling/config.json`, `.eling.json`, full environment variable reference, embedding provider playbooks, and FAQ.
 - **[Development & Benchmarks](docs/development.md)** — Building, feature flags (`local-onnx`), unit/integration/eval tests, LongMemEval-S benchmarks, and CI/CD.
 - **[Domain Glossary](GLOSSARY.md)** — Canonical terminology across the codebase.

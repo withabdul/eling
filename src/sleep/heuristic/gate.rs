@@ -1,0 +1,298 @@
+use crate::core::domain::{ActorRole, MemoryEvent};
+use crate::core::governance::detect_poisoning_pattern;
+
+use super::cues::has_durable_classification_cue;
+
+const MIN_ADMISSION_CHARS: usize = 16;
+const MIN_ADMISSION_WORDS: usize = 4;
+const MIN_MEANINGFUL_TOKENS: usize = 3;
+const PURE_QUESTION_MAX_CHARS: usize = 160;
+const EPHEMERAL_COMMAND_MAX_CHARS: usize = 120;
+const SUBSTANTIVE_NOTE_MIN_CHARS: usize = 140;
+
+pub fn is_routine_tool_receipt(content: &str) -> bool {
+    let lower = content.trim().to_lowercase();
+    lower.starts_with("verified command succeeded:")
+        || (lower.starts_with("[folded ") && lower.contains("verified command succeeded:"))
+}
+
+pub(super) fn is_routine_tool_event(event: &MemoryEvent) -> bool {
+    (event.actor_role == ActorRole::Tool || event.author_id == "tool")
+        && is_routine_tool_receipt(&event.content_raw)
+}
+
+pub fn passes_admission_gate(content: &str) -> bool {
+    let trimmed = content.trim();
+    if trimmed.is_empty() || is_routine_tool_receipt(trimmed) {
+        return false;
+    }
+    if trimmed.chars().count() < MIN_ADMISSION_CHARS {
+        return false;
+    }
+    if trimmed.split_whitespace().count() < MIN_ADMISSION_WORDS {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    if detect_poisoning_pattern(trimmed).is_some() || has_durable_classification_cue(&lower) {
+        return true;
+    }
+    if count_meaningful_tokens(&lower) < MIN_MEANINGFUL_TOKENS {
+        return false;
+    }
+    if trimmed.chars().count() <= PURE_QUESTION_MAX_CHARS && is_pure_question(trimmed, &lower) {
+        return false;
+    }
+    if trimmed.chars().count() <= EPHEMERAL_COMMAND_MAX_CHARS
+        && !has_path_or_url(trimmed)
+        && is_ephemeral_command(&lower)
+    {
+        return false;
+    }
+    true
+}
+
+pub fn is_salient_episodic_note(content: &str, verified: bool) -> bool {
+    let trimmed = content.trim();
+    if is_routine_tool_receipt(trimmed) || !passes_admission_gate(trimmed) {
+        return false;
+    }
+    if verified || trimmed.chars().count() >= SUBSTANTIVE_NOTE_MIN_CHARS {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    has_durable_classification_cue(&lower)
+        || has_path_or_url(trimmed)
+        || has_date_anchor(trimmed)
+        || has_domain_anchor(&lower)
+        || has_mid_sentence_named_entity(trimmed)
+}
+
+fn count_meaningful_tokens(lower: &str) -> usize {
+    const FILLER: &[&str] = &[
+        "ok", "okay", "oke", "okeee", "sip", "siap", "gas", "lanjut", "cocok", "nice", "mantap",
+        "keren", "thanks", "thank", "you", "tengkyu", "makasih", "terima", "kasih", "bro", "bre",
+        "brok", "guys", "cuk", "cukkkk", "jir", "done", "all", "good", "for", "ur", "help", "ya",
+        "yak", "yg", "deh", "dong", "ae", "aja", "ntar", "dulu", "udah", "dah", "ijo", "gausah",
+        "gapapa", "btw", "oh", "nah", "yo", "ini", "itu", "di", "ke", "dari", "yang", "dan",
+        "atau", "bisa", "ga", "gak", "nggak", "belum", "blm", "kalo", "kalau", "gw", "gua", "aku",
+        "lu", "lo", "km", "kita", "nya", "sih", "kan", "nih", "tuh", "kok", "bener", "benerrr",
+        "banget", "cuma", "doang", "masih", "lagi", "baru", "tadi", "skrg", "sekarang", "sama",
+        "buat", "untuk", "ada", "juga", "tp", "tapi", "soalnya", "kayaknya", "keknya", "the", "a",
+        "an", "is", "are", "was", "were", "be", "to", "of", "in", "on", "at", "with", "this",
+        "that", "it", "i", "we", "me", "my", "our", "please", "pls", "just", "very", "so", "too",
+        "well", "still", "now", "then", "here", "there", "also", "mean", "yes", "no", "yeah",
+        "yep", "nope", "enough", "manual",
+    ];
+    lower
+        .split_whitespace()
+        .filter(|raw| {
+            let cleaned = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
+            cleaned.len() >= 2
+                && !cleaned.chars().all(|c| c.is_ascii_digit())
+                && !cleaned.starts_with("wkwk")
+                && !cleaned.starts_with("awka")
+                && !cleaned.starts_with("haha")
+                && !FILLER.contains(&cleaned)
+        })
+        .count()
+}
+
+fn is_pure_question(trimmed: &str, lower: &str) -> bool {
+    if has_path_or_url(trimmed) {
+        return false;
+    }
+    let has_question_mark = trimmed.ends_with('?');
+    let ends_interrogative = [
+        " blm", " belum", " gimana", " ga", " gak", " enggak", " nggak", " kah",
+    ]
+    .iter()
+    .any(|suffix| lower.ends_with(suffix));
+    let starts_interrogative = [
+        "gimana ",
+        "bagaimana ",
+        "kenapa ",
+        "knp ",
+        "apakah ",
+        "emang ",
+        "mending ",
+        "estimasi ",
+        "berapa ",
+        "brp ",
+        "lu inget ",
+        "what ",
+        "why ",
+        "where ",
+        "when ",
+        "who ",
+        "can you ",
+        "do we ",
+        "is it ",
+        "should we ",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix));
+
+    if !has_question_mark && !starts_interrogative && !ends_interrogative {
+        return false;
+    }
+    if let Some((prefix, _)) = trimmed.rsplit_once(['.', '\n']) {
+        if prefix.trim().chars().count() >= 25 && !prefix.trim().ends_with('?') {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_ephemeral_command(lower: &str) -> bool {
+    const COMMAND_PHRASES: &[&str] = &[
+        "commit dan push",
+        "commit push",
+        "commit & push",
+        "push dulu",
+        "udah gw push",
+        "dah gw push",
+        "dah beres",
+        "donlod bro",
+        "cek ci",
+        "ci merah",
+        "benchmarknya merah",
+        "merah guys",
+        "coba cek ",
+        "coba list ",
+        "coba commit",
+        "jangan run ",
+        "jangan test",
+        "rapihin sekarang",
+        "beresin semua",
+        "beresin ae",
+        "bump versi",
+        "patch versi",
+        "update binary",
+        "tinggal nunggu",
+        "taro ke notes",
+        "bantu set",
+        "lanjut langsung",
+        "pull terbaru",
+        "gaperlu cek",
+        "gaperlu run",
+    ];
+    COMMAND_PHRASES.iter().any(|phrase| lower.contains(phrase))
+}
+
+fn has_path_or_url(content: &str) -> bool {
+    let lower = content.to_lowercase();
+    if lower.contains("http://") || lower.contains("https://") || content.contains("~/") {
+        return true;
+    }
+    if content.contains(":\\") {
+        return true;
+    }
+    content.split_whitespace().any(|tok| {
+        let cleaned = tok.trim_matches(|c: char| {
+            !c.is_alphanumeric() && c != '/' && c != '.' && c != '_' && c != '-'
+        });
+        if let Some((left, right)) = cleaned.split_once('/') {
+            !left.is_empty()
+                && !right.is_empty()
+                && left.chars().any(char::is_alphanumeric)
+                && right.chars().any(char::is_alphanumeric)
+                && (right.contains('.') || right.contains('/') || left.contains('.'))
+        } else {
+            false
+        }
+    })
+}
+
+fn has_date_anchor(content: &str) -> bool {
+    content.contains("[ref:")
+        || content.as_bytes().windows(10).any(|w| {
+            w[0] == b'2'
+                && w[1] == b'0'
+                && w[2].is_ascii_digit()
+                && w[3].is_ascii_digit()
+                && w[4] == b'-'
+                && w[5].is_ascii_digit()
+                && w[6].is_ascii_digit()
+                && w[7] == b'-'
+                && w[8].is_ascii_digit()
+                && w[9].is_ascii_digit()
+        })
+}
+
+fn has_domain_anchor(lower: &str) -> bool {
+    const ANCHORS: &[&str] = &[
+        "plan",
+        "arsitektur",
+        "architecture",
+        "schema",
+        "database",
+        "sqlite",
+        "terpusat",
+        "centralized",
+        "server",
+        "lokal",
+        "local",
+        "refactor",
+        "pipeline",
+        "config",
+        "konfigurasi",
+        "interview",
+        "readme",
+        "license",
+        "benchmark",
+        "longmemeval",
+        "model",
+        "embedding",
+        "endpoint",
+        "deploy",
+        "migrasi",
+        "migrate",
+        "folder",
+        "directory",
+        "workspace",
+        "policy",
+        "timeout",
+        "backoff",
+        "retry",
+        "cache",
+        "index",
+        "vulkan",
+        "llama",
+        "gemma",
+        "rust",
+        "python",
+        "oauth",
+        "token",
+        "webhook",
+        "multi harness",
+        "multi-harness",
+    ];
+    ANCHORS.iter().any(|kw| lower.contains(kw))
+}
+
+fn has_mid_sentence_named_entity(content: &str) -> bool {
+    for (idx, raw) in content.split_whitespace().enumerate() {
+        let cleaned = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
+        if cleaned.len() < 2 {
+            continue;
+        }
+        let all_upper_acronym = cleaned.len() >= 2
+            && cleaned.len() <= 8
+            && cleaned
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && cleaned.chars().any(|c| c.is_ascii_uppercase())
+            && !matches!(cleaned, "OK" | "CI" | "PR");
+        if all_upper_acronym {
+            return true;
+        }
+        if idx > 0
+            && cleaned.len() >= 4
+            && cleaned.chars().next().is_some_and(char::is_uppercase)
+            && cleaned.chars().skip(1).any(char::is_lowercase)
+        {
+            return true;
+        }
+    }
+    false
+}

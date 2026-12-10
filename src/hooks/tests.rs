@@ -1,3 +1,10 @@
+use std::path::PathBuf;
+
+use crate::core::domain::{ActorRole, NewEvent, ScopeUri, VerificationStatus};
+use crate::core::error::Result;
+use crate::http::embedder::Embedder;
+use crate::store::MemoryStore;
+
 use super::*;
 
 #[test]
@@ -185,5 +192,91 @@ fn transcript_delta_tracks_raw_byte_offsets_across_invalid_utf8() -> Result<()> 
     })?;
     assert_eq!(dup.content_raw, "second clean line");
     assert_eq!(store.store_stats(None)?.events_total, 2);
+    Ok(())
+}
+
+struct NoopEmbedder;
+
+impl Embedder for NoopEmbedder {
+    fn model_name(&self) -> &str {
+        "noop-embedder"
+    }
+
+    fn embed_query(&self, _text: &str) -> Result<Option<Vec<f32>>> {
+        Ok(None)
+    }
+
+    fn embed_documents(&self, texts: &[String]) -> Result<Vec<Option<Vec<f32>>>> {
+        Ok(vec![None; texts.len()])
+    }
+}
+
+#[test]
+fn hermes_hooks_support_prefetch_stop_and_post_tool_use() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    let mut ctx = HookContext::new(PathBuf::from("unused.db"), None);
+    ctx.spawn_sleep = false;
+    let dispatch = HookDispatch {
+        store: &store,
+        embedder: &NoopEmbedder,
+        ctx: &ctx,
+        scope_override: Some(&scope),
+    };
+
+    let stop_payload = serde_json::json!({
+        "session_id": "hermes-1",
+        "turn_index": 1,
+        "user_content": "We deploy the Hermes integration via SQLite WAL mode.",
+        "assistant_content": "Noted, using SQLite WAL mode for Hermes memory."
+    })
+    .to_string();
+    let stop_out = dispatch_hook(
+        HookHarness::Hermes,
+        HookEventKind::Stop,
+        &stop_payload,
+        &dispatch,
+    )?;
+    assert_eq!(stop_out["ingested"], 2);
+
+    let dup_out = dispatch_hook(
+        HookHarness::Hermes,
+        HookEventKind::Stop,
+        &stop_payload,
+        &dispatch,
+    )?;
+    assert_eq!(dup_out["ingested"], 2);
+    assert_eq!(store.store_stats(None)?.events_total, 2);
+
+    let pre_payload = serde_json::json!({
+        "session_id": "hermes-2",
+        "query": "What mode do we use for Hermes SQLite?"
+    })
+    .to_string();
+    let pre_out = dispatch_hook(
+        HookHarness::Hermes,
+        HookEventKind::PreInvocation,
+        &pre_payload,
+        &dispatch,
+    )?;
+    let context = pre_out["context"].as_str().unwrap_or("");
+    assert!(context.contains("SQLite WAL mode"));
+
+    let tool_payload = serde_json::json!({
+        "task_id": "hermes-2",
+        "tool_name": "terminal",
+        "call_id": "term-1",
+        "args": { "command": "cargo clippy --all-targets" },
+        "result": { "exit_code": 0, "output": "ok" }
+    })
+    .to_string();
+    let tool_out = dispatch_hook(
+        HookHarness::Hermes,
+        HookEventKind::PostToolUse,
+        &tool_payload,
+        &dispatch,
+    )?;
+    assert_eq!(tool_out, serde_json::json!({}));
+    assert_eq!(store.store_stats(None)?.events_total, 3);
     Ok(())
 }

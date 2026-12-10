@@ -1,6 +1,14 @@
 # Harness Integrations
 
-Eling works across multiple AI coding agents from a single centralized binary (`~/.eling/bin/eling`) and database (`~/.eling/memory.db`). Ready-to-use templates live in [`integrations/`](../integrations/) and [`plugin/`](../plugin/).
+Eling works across multiple AI coding agents from a single centralized binary (`~/.eling/bin/eling`) and database (`~/.eling/memory.db`). Templates are embedded directly in the `eling` binary and can be installed with one command:
+
+```bash
+eling integrations list
+eling integrations install hermes            # or: antigravity, codex, cursor, opencode, all
+eling integrations uninstall hermes
+```
+
+Source templates live in [`integrations/`](../integrations/) and [`plugin/`](../plugin/).
 
 ---
 
@@ -12,6 +20,7 @@ Eling works across multiple AI coding agents from a single centralized binary (`
 | **Codex CLI** | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` | `npx skills@latest add withabdul/eling` | Yes (`~/.eling/AGENTS.md`) | Optional (`integrations/codex/config.mcp.toml`) | `integrations/codex/hooks.json` |
 | **Cursor** | `beforeSubmitPrompt`, `afterShellExecution`, `stop` | `npx skills@latest add withabdul/eling` | Optional | Optional (`integrations/cursor/mcp.json`) | `integrations/cursor/hooks.json` |
 | **OpenCode** | `session.created`, `tool.execute.after`, `session.idle` | `npx skills@latest add withabdul/eling` | Yes (`~/.eling/AGENTS.md`) | Optional (`integrations/opencode/opencode.json`) | `integrations/opencode/eling-plugin.ts` |
+| **Hermes Agent** | `initialize`, `prefetch`, `sync_turn`, `on_pre_compress`, `on_session_end`, `post_tool_call` | `npx skills@latest add withabdul/eling` | Yes (frozen `~/.eling/AGENTS.md` snapshot) | Not needed (optional `expose_tools` CLI fallback) | `integrations/hermes/` (`--harness hermes`) |
 | **Generic MCP Client** | On-demand via legacy MCP tools | N/A | Optional (`ELING_RULES_PATH`) | Deprecated (`integrations/mcp/generic.json`) | `integrations/mcp/generic.json` |
 
 > **CLI-first recommendation:** For coding agents with shell access, use lifecycle hooks plus the `eling` skill installed via `npx skills@latest add withabdul/eling` (source in [`skills/eling/SKILL.md`](../skills/eling/SKILL.md)). The stdio MCP server (`eling mcp`) and MCP templates under `integrations/` are **deprecated** and kept only for non-shell or legacy clients.
@@ -154,7 +163,27 @@ OpenCode uses the thin Bun plugin ([`integrations/opencode/eling-plugin.ts`](../
 
 ---
 
-## 6. Generic MCP Client *(Deprecated)*
+## 6. Hermes Agent (`MemoryProvider` Plugin)
+
+Hermes Agent uses the zero-dependency Python `MemoryProvider` plugin in [`integrations/hermes/`](../integrations/hermes/) backed by `eling hook --harness hermes <event>`, paired with the `eling` CLI skill.
+
+Install and activate in one command:
+
+```bash
+eling integrations install hermes
+```
+
+This writes the plugin files into `${HERMES_HOME:-$HOME/.hermes}/plugins/eling/` and sets `memory.provider: "eling"` in `~/.hermes/config.yaml` (pass `--no-config` to skip editing `config.yaml`).
+
+Key properties:
+- **Prompt-cache safe:** `system_prompt_block()` freezes `~/.eling/AGENTS.md` once at `initialize()`; `prefetch()` returns recalled context via Hermes's native sidecar path; `get_tool_schemas()` stays static (`[]` by default, or 4 CLI-backed fallback tools when `expose_tools: true`).
+- **Non-blocking writes:** `sync_turn()` and `post_tool_call` run in daemon threads via `spawn_context_thread`; `on_pre_compress()` implements Checkpoint API v2 (`require_checkpoint`) and flushes turns before triggering detached `eling sleep`.
+
+See [`integrations/hermes/README.md`](../integrations/hermes/README.md) for full configuration and setup instructions.
+
+---
+
+## 7. Generic MCP Client *(Deprecated)*
 
 > **Deprecated:** `eling mcp` is deprecated in favor of the `eling` CLI + hooks + `eling` skill. Keep this template only for clients without shell access.
 
@@ -177,7 +206,7 @@ Any MCP-compatible client can still use [`integrations/mcp/generic.json`](../int
 
 ---
 
-## 7. Lifecycle Hook Mechanics (`src/hooks/`)
+## 8. Lifecycle Hook Mechanics (`src/hooks/`)
 
 Every hook command reads JSON from `stdin` (stripping UTF-8 BOM if present, defaulting empty input to `{}`), resolves workspace context from `workspacePaths[0]` or `cwd`, and writes JSON to `stdout`.
 
@@ -214,7 +243,7 @@ Captures externally verified (`tool_verified`) tool outcomes with deterministic 
 
 ---
 
-## 8. Building a Custom Harness Adapter
+## 9. Building a Custom Harness Adapter
 
 If your coding agent supports shell hooks, pipe a JSON payload into `eling hook --harness codex <event>`. The `codex` normalizer (`src/hooks/adapter.rs`) accepts flexible field aliases:
 

@@ -15,32 +15,21 @@ One-command installation, upgrade, and uninstall scripts for macOS/Linux ([`inst
 
 ---
 
-## 2. Hermes Agent Integration (`MemoryProvider` Plugin + `eling` Skill) — Planned
+## 2. Hermes Agent Integration (`MemoryProvider` Plugin + `eling` Skill) — Completed
 
-Native integration for Nous Research's **Hermes Agent** using its `MemoryProvider` plugin slot paired with the existing [`skills/eling/SKILL.md`](skills/eling/SKILL.md) skill.
+Native integration for Nous Research's **Hermes Agent** using its `MemoryProvider` plugin slot paired with the existing [`skills/eling/SKILL.md`](skills/eling/SKILL.md) skill:
 
-### Architecture
-- **Thin zero-dependency Python wrapper** (`~/.hermes/plugins/memory/eling/`, stdlib `subprocess` + `json` only) delegating to the centralized `~/.eling/bin/eling` binary and `~/.eling/memory.db` store (shared across Antigravity, Codex, Cursor, OpenCode, and Hermes).
+- **Thin zero-dependency Python plugin** ([`integrations/hermes/`](integrations/hermes/) -> `$HERMES_HOME/plugins/eling/`, stdlib only) delegating to the centralized `~/.eling/bin/eling` binary and `~/.eling/memory.db` store (shared across Antigravity, Codex, Cursor, OpenCode, and Hermes).
 - **Lifecycle mapping:**
-  - `initialize(session_id, **kwargs)` -> capture frozen standing-rules snapshot (`AGENTS.md`) and trigger `eling hook --harness hermes session-start` (detached sleep if unconsolidated backlog exists).
-  - `system_prompt_block()` -> return the frozen session-start standing-rules snapshot (never re-read disk mid-session).
-  - `prefetch(query, session_id=...)` -> run `eling hook --harness hermes pre-invocation` (EN/ID fast-path directives + 3-path hybrid recall + delta tracking).
-  - `sync_turn(user, assistant, session_id=...)` -> zero-LLM verbatim L0 append (`<5 ms`).
-  - `on_pre_compress()` & `on_session_end()` -> flush turns and trigger detached one-shot `eling sleep`.
-  - `on_memory_write()` -> optional mirror from built-in `MEMORY.md` to `eling` (or disable `memory_enabled` when using `eling` exclusively).
-  - `get_tool_schemas()` -> empty `[]` by default when shell access is available (rely on CLI + `eling` skill via progressive disclosure); optional fallback tools (`recall`, `grep`, `remember`, `forget`) for non-shell environments without reviving deprecated `eling mcp`.
-- **Optional observer hook (`post_tool_call`):** forward tool outcomes to `eling hook --harness hermes post-tool-use` to enable verified shell receipts and tool-failure clustering (`procedural_skill`).
-- **Rust adapter:** add `--harness hermes` normalization in `src/hooks/adapter.rs` (or reuse `codex` schema where identical).
-
-### Prompt-Cache Safety Rules
-- Keep `system_prompt_block()` **byte-identical** for the entire session (frozen snapshot at `initialize()`, no dynamic timestamps or mid-session disk reloads).
-- Rely on Hermes's native `prefetch()` injection path (sidecar `<memory-context>` on the latest user turn only, never mutating system prompt or earlier turns).
-- Never mutate `system` prompt or prior messages via `pre_llm_call`.
-- Keep `get_tool_schemas()` static across the session (or empty `[]` when using CLI + skill).
-
-### Open Decisions Before Implementation
-- Distribution format: template folder under `integrations/hermes/` vs. standalone Python package with `hermes_agent.memory_providers` entry point (or both).
-- Dedicated `--harness hermes` adapter in `src/hooks/adapter.rs` vs. reusing `--harness codex`.
+  - `initialize(session_id, **kwargs)` -> captures a frozen standing-rules snapshot (`~/.eling/AGENTS.md`) and triggers `eling hook --harness hermes session-start` in a context-preserving daemon thread (`spawn_context_thread`).
+  - `system_prompt_block()` -> returns the byte-identical frozen session-start snapshot (never re-reads disk or injects dynamic timestamps mid-session).
+  - `prefetch(query, *, session_id="")` -> runs `eling hook --harness hermes pre-invocation` (EN/ID fast-path directives + 3-path hybrid recall + delta tracking) via Hermes's native sidecar path.
+  - `sync_turn(user, assistant, *, session_id="", messages=None)` -> non-blocking zero-LLM verbatim L0 append (`<5 ms`) via `spawn_context_thread`.
+  - `on_pre_compress(messages, *, require_checkpoint=False)` (Checkpoint API v2) & `on_session_end(messages)` -> durably flush pending turns and trigger detached one-shot `eling sleep`.
+  - `on_memory_write()` -> optional mirror from built-in `MEMORY.md` (`mirror_memory_writes`, off by default).
+  - `get_tool_schemas()` -> static across the session; empty `[]` by default (CLI + `eling` skill), or 4 fallback CLI tools (`eling_recall`, `eling_grep`, `eling_remember`, `eling_forget`) when `expose_tools` is enabled for non-shell environments.
+- **Observer hook (`post_tool_call`):** forwards tool outcomes to `eling hook --harness hermes post-tool-use` to record verified shell receipts and tool-failure clustering (`procedural_skill`).
+- **Rust adapter:** dedicated `--harness hermes` normalization and direct turn ingestion in [`src/hooks/hermes.rs`](src/hooks/hermes.rs) and [`src/hooks/adapter.rs`](src/hooks/adapter.rs).
 
 ---
 
