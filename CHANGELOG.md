@@ -4,6 +4,18 @@ All notable changes to `eling` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-10
+
+### Added
+- **CLI Embedding Installer & `~/.eling/config.json` Fallback (`eling embed` / `eling embedding`):**
+  - Added `eling embed install [ollama|llama-server|openai-compatible]` to configure local or OpenAI-compatible embeddings directly from the CLI anytime after initial installation without restarting the shell.
+  - Supports `ollama` (pulls `embeddinggemma-2` fail-open, `--no-pull` opt-out), `llama-server` (writes `eling-embed-server` launchers in `~/.eling/bin` with URL host/port extraction and safe shell-argument validation), and custom `openai-compatible` endpoints (`--url`, `--model`, `--api-key`, `--dims`, `--timeout-ms`).
+  - Added `eling embed status [--json]` to inspect effective provider, source (`env`/`config`/`none`), redacted saved config, active `ELING_EMBED_*` overrides, local binary availability, and launchers.
+  - Added `eling embed uninstall [--json]` (aliases `disable`, `remove`) to clear the saved `embed` section from `~/.eling/config.json` and remove local `eling-embed-server` launchers.
+  - Added `EmbedFileConfig` (`embed` in `~/.eling/config.json`) as automatic fallback for `EmbedderConfig::from_env` and `from_env_for_sleep`, while keeping `ELING_EMBED_*` environment variables as the highest-priority override.
+- **Crates.io Release Automation:**
+  - Added crates.io package metadata in `Cargo.toml` and automated `cargo publish --locked` job to `.github/workflows/release.yml`.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added

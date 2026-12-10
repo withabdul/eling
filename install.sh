@@ -56,7 +56,7 @@ Usage:
   curl -fsSL https://raw.githubusercontent.com/withabdul/eling/main/install.sh | sh
 
 Options:
-  --version <TAG|latest>       Install a specific release tag (e.g. v0.6.0) or latest
+  --version <TAG|latest>       Install a specific release tag (e.g. v0.6.1) or latest
   --install-dir <DIR>          Installation directory (default: ~/.eling)
   --harness <LIST>             Comma-separated harnesses to wire:
                                antigravity, codex, cursor, opencode, all, none
