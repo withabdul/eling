@@ -10,7 +10,8 @@ use crate::metrics::{
     MetricAccumulator, QaReceipt, QaSummaryConfig,
 };
 use crate::qa::{
-    build_judge_prompt, build_recall_from_receipt, parse_judge_verdict, slice_recall_for_qa,
+    build_judge_prompt, build_recall_from_receipt, parse_judge_verdict, prepare_qa_context,
+    slice_recall_for_qa, QaContextOptions, QaFocusMode,
 };
 use crate::report::render_markdown_summary;
 
@@ -161,6 +162,8 @@ fn replay_and_metrics_accumulate_abstention_with_zero_gold_sessions() {
         judge: &judge_client,
         qa_top_k: 2,
         qa_max_context_chars: 0,
+        qa_focus_mode: QaFocusMode::Off,
+        qa_max_assistant_turns: 8,
         delay_ms: 0,
     };
 
@@ -254,6 +257,8 @@ fn renders_e2e_and_retrieval_markdown_summaries() {
             mode: "inline_e2e".to_string(),
             qa_top_k: 10,
             qa_max_context_chars: 0,
+            qa_focus_mode: "focused".to_string(),
+            qa_max_assistant_turns: 8,
             answer_provider: "openai-compatible".to_string(),
             answer_model: "gpt-4o-mini".to_string(),
             answer_temperature: 0.0,
@@ -286,4 +291,40 @@ fn renders_e2e_and_retrieval_markdown_summaries() {
     let ret_md = render_markdown_summary(&ret_summary);
     assert!(ret_md.contains("LongMemEval Retrieval-Only Benchmark"));
     assert!(!ret_md.contains("QA Acc"));
+}
+
+#[test]
+fn prepare_qa_context_focuses_long_dialogue_within_budget() {
+    let filler = "detailed explanation text ".repeat(30);
+    let session = format!(
+        "[2023-05-01T10:00:00Z]\n\
+         User: I switched my coffee grinder to a Baratza Encore.\n\
+         Assistant: {filler} That is a solid conical burr grinder.\n\
+         User: What podcast app should I use on iOS?\n\
+         Assistant: {filler} Overcast is great for smart speed playback."
+    );
+    let recalled = RecallResult {
+        standing_rules: Vec::new(),
+        raw_evidence: vec![make_candidate("s1", "2023-05-01T10:00:00Z", 0.9, &session)],
+        distilled_notes: Vec::new(),
+        contested_items: Vec::new(),
+        recent_turns: Vec::new(),
+        new_injected_ids: Vec::new(),
+    };
+
+    let focused = prepare_qa_context(
+        "Which podcast app did you suggest for iOS?",
+        &recalled,
+        QaContextOptions {
+            qa_top_k: 10,
+            qa_max_context_chars: 0,
+            focus_mode: QaFocusMode::Focused,
+            max_assistant_turns: 1,
+        },
+    );
+
+    let body = &focused.raw_evidence[0].content;
+    assert!(body.contains("Baratza Encore"));
+    assert!(body.contains("Overcast"));
+    assert!(!body.contains("conical burr grinder"));
 }

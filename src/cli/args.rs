@@ -78,6 +78,12 @@ pub(crate) enum Commands {
         limit: usize,
         #[arg(long, default_value_t = 3)]
         recent: usize,
+        #[arg(long, alias = "no-focus")]
+        full: bool,
+        #[arg(long)]
+        max_assistant_turns: Option<usize>,
+        #[arg(long)]
+        max_context_chars: Option<usize>,
         #[arg(long)]
         json: bool,
         query: String,

@@ -6,9 +6,10 @@ mod tests;
 
 use crate::core::domain::parse_iso8601;
 
-use dialogue::{
-    compact_assistant_turn, group_turns_into_exchanges, pack_exchanges_into_chunks,
-    parse_dialogue_turns, strip_leading_iso_header, TurnRole,
+use dialogue::{compact_assistant_turn, group_turns_into_exchanges, pack_exchanges_into_chunks};
+pub use dialogue::{
+    format_turn, parse_dialogue_turns, split_leading_iso_header, strip_leading_iso_header,
+    ParsedTurn, TurnRole,
 };
 use split::{sample_even_slices, split_long_text, truncate_on_word};
 

@@ -18,7 +18,10 @@ use crate::dataset::{
 use crate::embed_cache::{populate_chunk_embeddings, ChunkEmbedTarget, EmbedCache};
 use crate::llm_client::ChatClient;
 use crate::metrics::{score_retrieval, CaseReceipt, CaseScores};
-use crate::qa::{build_recall_from_receipt, run_qa_on_context, slice_recall_for_qa};
+use crate::qa::{
+    build_recall_from_receipt_with_options, prepare_qa_context, run_qa_on_context,
+    QaContextOptions, QaFocusMode,
+};
 use crate::Args;
 
 pub(crate) struct QaRunner<'a> {
@@ -26,7 +29,20 @@ pub(crate) struct QaRunner<'a> {
     pub(crate) judge: &'a dyn ChatClient,
     pub(crate) qa_top_k: usize,
     pub(crate) qa_max_context_chars: usize,
+    pub(crate) qa_focus_mode: QaFocusMode,
+    pub(crate) qa_max_assistant_turns: usize,
     pub(crate) delay_ms: u64,
+}
+
+impl QaRunner<'_> {
+    pub(crate) fn context_options(&self) -> QaContextOptions {
+        QaContextOptions {
+            qa_top_k: self.qa_top_k,
+            qa_max_context_chars: self.qa_max_context_chars,
+            focus_mode: self.qa_focus_mode,
+            max_assistant_turns: self.qa_max_assistant_turns,
+        }
+    }
 }
 
 pub(crate) fn evaluate_case(
@@ -128,8 +144,7 @@ pub(crate) fn evaluate_case(
 
     let qa = match qa_runner {
         Some(runner) => {
-            let sliced =
-                slice_recall_for_qa(&recalled, runner.qa_top_k, runner.qa_max_context_chars);
+            let sliced = prepare_qa_context(&case.question, &recalled, runner.context_options());
             let rendered = render_context_blocks(&sliced, true);
             Some(run_qa_on_context(
                 case,
@@ -174,8 +189,7 @@ pub(crate) fn evaluate_replay_case(
     runner: &QaRunner<'_>,
 ) -> Result<CaseReceipt> {
     let case_start = Instant::now();
-    let sliced =
-        build_recall_from_receipt(case, prior, runner.qa_top_k, runner.qa_max_context_chars)?;
+    let sliced = build_recall_from_receipt_with_options(case, prior, runner.context_options())?;
     let rendered = render_context_blocks(&sliced, true);
     let qa = run_qa_on_context(
         case,

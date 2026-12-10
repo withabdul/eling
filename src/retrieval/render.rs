@@ -1,7 +1,21 @@
 use crate::core::domain::{MemoryItem, RecallResult, ScopeUri};
+use crate::retrieval::focus::{focus_recall_result_for_render, ContextFocusConfig};
 
 const STANDING_RULES_MAX_BYTES: usize = 20_000;
 const STANDING_RULES_MAX_LINES: usize = 180;
+
+pub fn render_focused_context_blocks(
+    query_text: &str,
+    result: &RecallResult,
+    include_standing_rules: bool,
+    focus: ContextFocusConfig,
+) -> String {
+    if !focus.enabled {
+        return render_context_blocks(result, include_standing_rules);
+    }
+    let focused = focus_recall_result_for_render(query_text, result, include_standing_rules, focus);
+    render_context_blocks(&focused, include_standing_rules)
+}
 
 pub fn render_context_blocks(result: &RecallResult, include_standing_rules: bool) -> String {
     let mut sections: Vec<String> = Vec::new();

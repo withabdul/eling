@@ -9,7 +9,7 @@ use crate::core::error::Result;
 use crate::core::fast_path::{execute_fast_path_for_author, FastPathOutcome};
 use crate::http::decision::{filter_and_rerank_candidates, DecisionClient, DecisionConfig};
 use crate::http::embedder::Embedder;
-use crate::retrieval::{render_context_blocks, HybridRetriever};
+use crate::retrieval::{render_focused_context_blocks, ContextFocusConfig, HybridRetriever};
 use crate::sleep::{is_routine_tool_receipt, passes_admission_gate};
 use crate::store::MemoryStore;
 
@@ -183,7 +183,8 @@ pub fn handle_pre_invocation_with_decision(
             filter_and_rerank_candidates(client, user_input, &mut recalled.distilled_notes);
         }
     }
-    let rendered = render_context_blocks(&recalled, false);
+    let rendered =
+        render_focused_context_blocks(user_input, &recalled, false, ContextFocusConfig::from_env());
     if !rendered.is_empty() {
         messages.push(rendered);
     }

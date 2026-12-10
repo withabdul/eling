@@ -5,7 +5,9 @@ use eling::core::domain::{ActorRole, ItemType, NewEvent, RecallQuery, Verificati
 use eling::core::error::Result;
 use eling::core::fast_path::{store_remembered_item, sync_standing_rules_file, RememberRequest};
 use eling::http::embedder::EmbedderConfig;
-use eling::retrieval::{render_context_blocks, HybridRetriever};
+use eling::retrieval::{
+    focus_recall_result, render_focused_context_blocks, ContextFocusConfig, HybridRetriever,
+};
 use eling::store::MemoryStore;
 
 use super::{resolve_read_scopes, resolve_text_input};
@@ -118,6 +120,9 @@ pub(crate) fn handle_recall(
     as_of: Option<String>,
     limit: usize,
     recent: usize,
+    full: bool,
+    max_assistant_turns: Option<usize>,
+    max_context_chars: Option<usize>,
     json: bool,
     query: String,
 ) -> Result<()> {
@@ -131,10 +136,28 @@ pub(crate) fn handle_recall(
     req.raw_slot_limit = limit.div_ceil(2);
     req.recent_turns_limit = recent;
     let result = retriever.recall(&req)?;
+    let mut focus_cfg = ContextFocusConfig::from_env();
+    if full {
+        focus_cfg.enabled = false;
+    }
+    if let Some(turns) = max_assistant_turns {
+        focus_cfg.max_assistant_turns = turns;
+    }
+    if let Some(chars) = max_context_chars {
+        focus_cfg.max_context_chars = chars;
+    }
     if json {
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        let output = if focus_cfg.enabled {
+            focus_recall_result(&req.text, &result, focus_cfg)
+        } else {
+            result
+        };
+        println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
-        println!("{}", render_context_blocks(&result, true));
+        println!(
+            "{}",
+            render_focused_context_blocks(&req.text, &result, true, focus_cfg)
+        );
     }
     Ok(())
 }

@@ -33,7 +33,7 @@ Native integration for Nous Research's **Hermes Agent** using its `MemoryProvide
 
 ---
 
-## 3. Dialogue-Aware Focused Context Packing (Zero-LLM Token Reduction) — Planned
+## 3. Dialogue-Aware Focused Context Packing (Zero-LLM Token Reduction) — Implemented
 
 Reduce read-time prompt context from ~28K tokens/query to **~6.1K–7.0K tokens/query (-75% to -78%)** while preserving `eling`'s `$0` write-time LLM architecture and verbatim L0 ledger.
 
@@ -45,10 +45,11 @@ Reduce read-time prompt context from ~28K tokens/query to **~6.1K–7.0K tokens/
   - **Top-6 `Assistant:` turns:** ~27.7K chars (**~6.1K tokens/query, -78%**), **99.9%** `turnCov` / **99.8%** `turnAll`.
   - **Top-8 `Assistant:` turns / 32K char budget:** ~31.8K–32.0K chars (**~7.0K tokens/query, -75%**), **100.0%** `turnCov` / **100.0%** `turnAll` (zero gold turns lost across all 500 cases).
 
-### Planned Implementation
-- Add a deterministic dialogue-aware context packer in `src/retrieval/` (reusing `parse_dialogue_turns` / `group_turns_into_exchanges` from `src/core/chunking/` and `content_tokens` / `proper_noun_tokens` / `idf_weighted_coverage` from `src/retrieval/expand.rs`).
-- Leave non-dialogue raw records (logs, notes, tool receipts) intact; apply focused assistant-turn selection only to multi-turn dialogue records exceeding a length threshold.
-- Wire into `eling recall` / hook context rendering (optional or budgeted) and `examples/bench_longmemeval` (`--qa-focus-mode` / `--qa-max-assistant-turns` or `--qa-max-context-chars` budget) and re-run blind E2E LongMemEval-S CI to verify QA accuracy + token reduction.
+### Implementation
+- Added deterministic dialogue-aware context packer in [`src/retrieval/focus.rs`](src/retrieval/focus.rs) and `render_focused_context_blocks` in [`src/retrieval/render.rs`](src/retrieval/render.rs), reusing `parse_dialogue_turns` / `split_leading_iso_header` from [`src/core/chunking/dialogue.rs`](src/core/chunking/dialogue.rs) and `content_tokens` / `proper_noun_tokens` / `idf_weighted_coverage` from [`src/retrieval/expand.rs`](src/retrieval/expand.rs).
+- Leaves non-dialogue raw records (logs, notes, tool receipts) and short dialogues (`< 1,200` chars) untouched; retains all `User:` turns verbatim plus top-8 query-relevant `Assistant:` turns by default (`DEFAULT_MAX_ASSISTANT_TURNS = 8`, optional `max_context_chars` budget, env overrides via `ELING_CONTEXT_FOCUS`, `ELING_CONTEXT_MAX_ASSISTANT_TURNS`, `ELING_CONTEXT_MAX_CHARS`).
+- Wired by default into `eling recall` (with `--full` / `--no-focus`, `--max-assistant-turns`, `--max-context-chars`), `PreInvocation` hooks ([`src/hooks/handlers.rs`](src/hooks/handlers.rs)), and legacy MCP search ([`src/mcp/query.rs`](src/mcp/query.rs)).
+- Wired opt-in benchmark flags (`--qa-focus-mode off|focused`, `--qa-max-assistant-turns`) into [`examples/bench_longmemeval/`](examples/bench_longmemeval/) and [`.github/workflows/e2e-benchmark.yml`](.github/workflows/e2e-benchmark.yml) (`off` by default for replay compatibility; ready for blind E2E LongMemEval-S CI verification).
 
 ---
 

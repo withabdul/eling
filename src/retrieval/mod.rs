@@ -1,5 +1,6 @@
 mod channels;
 pub mod expand;
+pub mod focus;
 mod gather;
 mod prf;
 pub mod render;
@@ -28,7 +29,13 @@ pub use expand::{
     content_tokens, document_token_set, expand_query_terms, idf_weighted_coverage,
     proper_noun_tokens, token_coverage_score,
 };
-pub use render::{render_context_blocks, render_standing_rules_markdown};
+pub use focus::{
+    focus_recall_result, ContextFocusConfig, DEFAULT_MAX_ASSISTANT_TURNS,
+    DEFAULT_MIN_DIALOGUE_CHARS,
+};
+pub use render::{
+    render_context_blocks, render_focused_context_blocks, render_standing_rules_markdown,
+};
 pub use temporal::{parse_temporal_intent, temporal_alignment_score, TemporalIntent};
 
 pub struct HybridRetriever<'a> {

@@ -13,6 +13,7 @@ use crate::evaluate::{evaluate_case, evaluate_replay_case, QaRunner};
 use crate::metrics::{
     accumulate_receipt, finalize_by_type, BenchSummary, CaseReceipt, MetricAccumulator,
 };
+use crate::qa::QaFocusMode;
 use crate::report::write_summary_outputs;
 
 struct AccState {
@@ -107,12 +108,15 @@ pub(crate) fn run_replay_mode(
 
     let started = Instant::now();
     let prior_map = load_prior_receipts(receipts_path)?;
+    let focus_mode = QaFocusMode::parse(&args.qa_focus_mode)?;
     let (answerer, judge, qa_summary_cfg) = build_qa_clients(args)?;
     let runner = QaRunner {
         answerer: &answerer,
         judge: &judge,
         qa_top_k: args.qa_top_k,
         qa_max_context_chars: args.qa_max_context_chars,
+        qa_focus_mode: focus_mode,
+        qa_max_assistant_turns: args.qa_max_assistant_turns,
         delay_ms: args.llm_delay_ms,
     };
 
@@ -120,11 +124,13 @@ pub(crate) fn run_replay_mode(
     let mut writer = open_receipt_writer_and_resume(args, &mut acc)?;
     let total = cases.len();
     eprintln!(
-        "Starting LongMemEval E2E QA replay: cases={total}, resumed={}, shard={}/{}, qa_top_k={}, answer={}/{}, judge={}/{}",
+        "Starting LongMemEval E2E QA replay: cases={total}, resumed={}, shard={}/{}, qa_top_k={}, focus={}, max_asst={}, answer={}/{}, judge={}/{}",
         acc.completed_ids.len(),
         args.shard_index,
         args.shard_count,
         args.qa_top_k,
+        focus_mode.as_str(),
+        args.qa_max_assistant_turns,
         qa_summary_cfg.answer_provider,
         qa_summary_cfg.answer_model,
         qa_summary_cfg.judge_provider,
@@ -202,6 +208,7 @@ pub(crate) fn run_inline_mode(
     let use_embeddings = embedder.model_name() != "none";
     let mut cache = EmbedCache::open(args.embed_cache.as_deref())?;
 
+    let focus_mode = QaFocusMode::parse(&args.qa_focus_mode)?;
     let qa_clients = if args.e2e {
         Some(build_qa_clients(args)?)
     } else {
@@ -227,6 +234,8 @@ pub(crate) fn run_inline_mode(
         judge: jdg,
         qa_top_k: args.qa_top_k,
         qa_max_context_chars: args.qa_max_context_chars,
+        qa_focus_mode: focus_mode,
+        qa_max_assistant_turns: args.qa_max_assistant_turns,
         delay_ms: args.llm_delay_ms,
     });
 

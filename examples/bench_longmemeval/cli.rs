@@ -6,9 +6,11 @@ use eling::core::error::{ElingError, Result};
 #[cfg(feature = "local-onnx")]
 use eling::http::embedder::OnnxEmbedder;
 use eling::http::embedder::{Embedder, NoopEmbedder, OllamaEmbedder, OpenAiEmbedder};
+use eling::retrieval::DEFAULT_MAX_ASSISTANT_TURNS;
 
 use crate::llm_client::{normalize_thinking_level, ChatClientConfig, ChatProvider, HttpChatClient};
 use crate::metrics::QaSummaryConfig;
+use crate::qa::QaFocusMode;
 
 #[derive(Debug, Parser)]
 #[command(name = "bench_longmemeval", about = "LongMemEval retrieval benchmark")]
@@ -48,6 +50,16 @@ pub(crate) struct Args {
 
     #[arg(long, default_value_t = 0)]
     pub(crate) qa_max_context_chars: usize,
+
+    #[arg(long, default_value = "off", env = "ELING_BENCH_QA_FOCUS_MODE")]
+    pub(crate) qa_focus_mode: String,
+
+    #[arg(
+        long,
+        default_value_t = DEFAULT_MAX_ASSISTANT_TURNS,
+        env = "ELING_BENCH_QA_MAX_ASSISTANT_TURNS"
+    )]
+    pub(crate) qa_max_assistant_turns: usize,
 
     #[arg(long, default_value = "none", env = "ELING_EMBED_PROVIDER")]
     pub(crate) embed_provider: String,
@@ -227,6 +239,7 @@ pub(crate) fn build_qa_clients(
         args.llm_max_retries,
     )?;
 
+    let focus_mode = QaFocusMode::parse(&args.qa_focus_mode)?;
     let mode = if args.from_receipts.is_some() {
         "replay_from_receipts"
     } else {
@@ -236,6 +249,8 @@ pub(crate) fn build_qa_clients(
         mode: mode.to_string(),
         qa_top_k: args.qa_top_k,
         qa_max_context_chars: args.qa_max_context_chars,
+        qa_focus_mode: focus_mode.as_str().to_string(),
+        qa_max_assistant_turns: args.qa_max_assistant_turns,
         answer_provider: ans_cfg.provider.as_str().to_string(),
         answer_model: ans_cfg.model.clone(),
         answer_temperature: ans_cfg.temperature,

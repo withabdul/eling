@@ -216,6 +216,8 @@ pub(crate) struct QaSummaryConfig {
     pub(crate) mode: String,
     pub(crate) qa_top_k: usize,
     pub(crate) qa_max_context_chars: usize,
+    pub(crate) qa_focus_mode: String,
+    pub(crate) qa_max_assistant_turns: usize,
     pub(crate) answer_provider: String,
     pub(crate) answer_model: String,
     pub(crate) answer_temperature: f32,

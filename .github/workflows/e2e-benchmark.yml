@@ -31,6 +31,17 @@ on:
         description: Max context characters passed to answer model (0 = unlimited)
         type: string
         default: "0"
+      qa_focus_mode:
+        description: Dialogue-aware context focus mode (off = full verbatim, focused = keep all User turns + top-N Assistant turns)
+        type: choice
+        default: "off"
+        options:
+          - "off"
+          - "focused"
+      qa_max_assistant_turns:
+        description: Max Assistant turns retained across dialogue sessions when qa_focus_mode=focused
+        type: string
+        default: "8"
       answer_provider:
         description: LLM provider for answer generation
         type: choice
@@ -329,6 +340,8 @@ jobs:
           BENCH_SHARD_COUNT: ${{ needs.prepare.outputs.shard_count }}
           QA_TOP_K: ${{ inputs.qa_top_k }}
           QA_MAX_CONTEXT_CHARS: ${{ inputs.qa_max_context_chars }}
+          QA_FOCUS_MODE: ${{ inputs.qa_focus_mode }}
+          QA_MAX_ASSISTANT_TURNS: ${{ inputs.qa_max_assistant_turns }}
           ANSWER_PROVIDER: ${{ inputs.answer_provider }}
           ANSWER_MODEL: ${{ inputs.answer_model }}
           ANSWER_URL: ${{ inputs.answer_url }}
@@ -358,6 +371,8 @@ jobs:
             --shard-count "$BENCH_SHARD_COUNT"
             --qa-top-k "$QA_TOP_K"
             --qa-max-context-chars "$QA_MAX_CONTEXT_CHARS"
+            --qa-focus-mode "$QA_FOCUS_MODE"
+            --qa-max-assistant-turns "$QA_MAX_ASSISTANT_TURNS"
             --answer-provider "$ANSWER_PROVIDER"
             --answer-model "$ANSWER_MODEL"
             --judge-provider "$JUDGE_PROVIDER"
@@ -493,6 +508,8 @@ jobs:
           SOURCE_RECEIPTS: ${{ inputs.source_receipts }}
           QA_TOP_K: ${{ inputs.qa_top_k }}
           QA_MAX_CONTEXT_CHARS: ${{ inputs.qa_max_context_chars }}
+          QA_FOCUS_MODE: ${{ inputs.qa_focus_mode }}
+          QA_MAX_ASSISTANT_TURNS: ${{ inputs.qa_max_assistant_turns }}
           ANSWER_PROVIDER: ${{ inputs.answer_provider }}
           ANSWER_MODEL: ${{ inputs.answer_model }}
           ANSWER_THINKING_LEVEL: ${{ inputs.answer_thinking_level }}
@@ -542,6 +559,8 @@ jobs:
             "${EMBED_ARGS[@]}" \
             --qa-top-k "$QA_TOP_K" \
             --qa-max-context-chars "$QA_MAX_CONTEXT_CHARS" \
+            --qa-focus-mode "$QA_FOCUS_MODE" \
+            --qa-max-assistant-turns "$QA_MAX_ASSISTANT_TURNS" \
             --answer-provider "$ANSWER_PROVIDER" \
             --answer-model "$ANSWER_MODEL" \
             --judge-provider "$JUDGE_PROVIDER" \
@@ -560,6 +579,8 @@ jobs:
           BENCH_SHARDS: ${{ needs.prepare.outputs.shard_count }}
           QA_TOP_K: ${{ inputs.qa_top_k }}
           QA_MAX_CONTEXT_CHARS: ${{ inputs.qa_max_context_chars }}
+          QA_FOCUS_MODE: ${{ inputs.qa_focus_mode }}
+          QA_MAX_ASSISTANT_TURNS: ${{ inputs.qa_max_assistant_turns }}
           ANSWER_PROVIDER: ${{ inputs.answer_provider }}
           ANSWER_MODEL: ${{ inputs.answer_model }}
           ANSWER_THINKING_LEVEL: ${{ inputs.answer_thinking_level }}
@@ -579,6 +600,10 @@ jobs:
           elif [ "$SOURCE_MODE" = "inline-hybrid" ]; then
             EXTRA_INPUT=", \`hf_model=${BENCH_HF_MODEL}\`"
           fi
+          FOCUS_INPUT=""
+          if [ "$QA_FOCUS_MODE" = "focused" ]; then
+            FOCUS_INPUT=", \`qa_focus_mode=${QA_FOCUS_MODE}\`, \`qa_max_assistant_turns=${QA_MAX_ASSISTANT_TURNS}\`"
+          fi
           THINK_INPUT=""
           if [ "$ANSWER_THINKING_LEVEL" != "default" ] && [ -n "$ANSWER_THINKING_LEVEL" ]; then
             THINK_INPUT="${THINK_INPUT}, \`answer_thinking_level=${ANSWER_THINKING_LEVEL}\`"
@@ -592,7 +617,7 @@ jobs:
             echo "- **Date (UTC)**: \`$(date -u +"%Y-%m-%dT%H:%M:%SZ")\`"
             echo "- **Commit**: \`${GITHUB_SHA}\`"
             echo "- **Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "- **Inputs**: \`source_mode=${SOURCE_MODE}\`${EXTRA_INPUT}, \`limit=${BENCH_LIMIT}\`, \`shards=${BENCH_SHARDS}\`, \`qa_top_k=${QA_TOP_K}\`, \`qa_max_context_chars=${QA_MAX_CONTEXT_CHARS}\`, \`answer=${ANSWER_PROVIDER}/${ANSWER_MODEL}\`, \`judge=${JUDGE_PROVIDER}/${JUDGE_MODEL}\`${THINK_INPUT}, \`llm_delay_ms=${LLM_DELAY_MS}\`"
+            echo "- **Inputs**: \`source_mode=${SOURCE_MODE}\`${EXTRA_INPUT}, \`limit=${BENCH_LIMIT}\`, \`shards=${BENCH_SHARDS}\`, \`qa_top_k=${QA_TOP_K}\`, \`qa_max_context_chars=${QA_MAX_CONTEXT_CHARS}\`${FOCUS_INPUT}, \`answer=${ANSWER_PROVIDER}/${ANSWER_MODEL}\`, \`judge=${JUDGE_PROVIDER}/${JUDGE_MODEL}\`${THINK_INPUT}, \`llm_delay_ms=${LLM_DELAY_MS}\`"
             echo ""
           } > "$REPORT"
 

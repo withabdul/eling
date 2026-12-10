@@ -6,16 +6,82 @@ use eling::core::domain::{
     CandidateKind, RecallResult, ScopeUri, ScoredCandidate, VerificationStatus,
 };
 use eling::core::error::{ElingError, Result};
-use eling::retrieval::render_context_blocks;
+use eling::retrieval::{
+    focus_recall_result, render_context_blocks, ContextFocusConfig, DEFAULT_MAX_ASSISTANT_TURNS,
+    DEFAULT_MIN_DIALOGUE_CHARS,
+};
 
 use crate::dataset::{format_session_content, parse_longmem_date, LongMemCase};
 use crate::llm_client::ChatClient;
 use crate::metrics::{CaseReceipt, QaReceipt};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum QaFocusMode {
+    #[default]
+    Off,
+    Focused,
+}
+
+impl QaFocusMode {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "full" => Ok(Self::Off),
+            "focused" | "on" | "dialogue" => Ok(Self::Focused),
+            other => Err(ElingError::InvalidInput(format!(
+                "unsupported qa_focus_mode: {other} (expected 'off' or 'focused')"
+            ))),
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Focused => "focused",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QaContextOptions {
+    pub(crate) qa_top_k: usize,
+    pub(crate) qa_max_context_chars: usize,
+    pub(crate) focus_mode: QaFocusMode,
+    pub(crate) max_assistant_turns: usize,
+}
+
+impl Default for QaContextOptions {
+    fn default() -> Self {
+        Self {
+            qa_top_k: 10,
+            qa_max_context_chars: 0,
+            focus_mode: QaFocusMode::Off,
+            max_assistant_turns: DEFAULT_MAX_ASSISTANT_TURNS,
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn slice_recall_for_qa(
     recalled: &RecallResult,
     qa_top_k: usize,
     max_context_chars: usize,
+) -> RecallResult {
+    prepare_qa_context(
+        "",
+        recalled,
+        QaContextOptions {
+            qa_top_k,
+            qa_max_context_chars: max_context_chars,
+            focus_mode: QaFocusMode::Off,
+            max_assistant_turns: DEFAULT_MAX_ASSISTANT_TURNS,
+        },
+    )
+}
+
+pub(crate) fn prepare_qa_context(
+    query: &str,
+    recalled: &RecallResult,
+    opts: QaContextOptions,
 ) -> RecallResult {
     let mut combined: Vec<(bool, ScoredCandidate)> = recalled
         .raw_evidence
@@ -26,7 +92,7 @@ pub(crate) fn slice_recall_for_qa(
         .collect();
 
     combined.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
-    combined.truncate(qa_top_k);
+    combined.truncate(opts.qa_top_k);
 
     let mut raw_evidence = Vec::new();
     let mut distilled_notes = Vec::new();
@@ -50,12 +116,25 @@ pub(crate) fn slice_recall_for_qa(
         new_injected_ids: Vec::new(),
     };
 
-    if max_context_chars > 0 {
+    if opts.focus_mode == QaFocusMode::Focused {
+        candidate_result = focus_recall_result(
+            query,
+            &candidate_result,
+            ContextFocusConfig {
+                enabled: true,
+                max_assistant_turns: opts.max_assistant_turns,
+                max_context_chars: opts.qa_max_context_chars,
+                min_dialogue_chars: DEFAULT_MIN_DIALOGUE_CHARS,
+            },
+        );
+    }
+
+    if opts.qa_max_context_chars > 0 {
         while total_evidence_count(&candidate_result) > 1
             && render_context_blocks(&candidate_result, true)
                 .chars()
                 .count()
-                > max_context_chars
+                > opts.qa_max_context_chars
         {
             drop_lowest_scoring_candidate(&mut candidate_result);
         }
@@ -104,13 +183,31 @@ fn drop_lowest_scoring_candidate(result: &mut RecallResult) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn build_recall_from_receipt(
     case: &LongMemCase,
     receipt: &CaseReceipt,
     qa_top_k: usize,
     max_context_chars: usize,
 ) -> Result<RecallResult> {
-    if qa_top_k > 10 {
+    build_recall_from_receipt_with_options(
+        case,
+        receipt,
+        QaContextOptions {
+            qa_top_k,
+            qa_max_context_chars: max_context_chars,
+            focus_mode: QaFocusMode::Off,
+            max_assistant_turns: DEFAULT_MAX_ASSISTANT_TURNS,
+        },
+    )
+}
+
+pub(crate) fn build_recall_from_receipt_with_options(
+    case: &LongMemCase,
+    receipt: &CaseReceipt,
+    opts: QaContextOptions,
+) -> Result<RecallResult> {
+    if opts.qa_top_k > 10 {
         return Err(ElingError::InvalidInput(
             "replay mode supports --qa-top-k <= 10 because retrieval receipts store top10_session_ids; use --e2e inline mode for larger qa_top_k".to_string(),
         ));
@@ -132,7 +229,12 @@ pub(crate) fn build_recall_from_receipt(
 
     let scope = ScopeUri::default_personal("longmemeval");
     let mut raw_evidence = Vec::new();
-    for (rank, sid) in receipt.top10_session_ids.iter().take(qa_top_k).enumerate() {
+    for (rank, sid) in receipt
+        .top10_session_ids
+        .iter()
+        .take(opts.qa_top_k)
+        .enumerate()
+    {
         let (date_iso, content) = session_map.get(sid.as_str()).cloned().unwrap_or_default();
         raw_evidence.push(ScoredCandidate {
             id: sid.clone(),
@@ -159,7 +261,7 @@ pub(crate) fn build_recall_from_receipt(
         new_injected_ids: Vec::new(),
     };
 
-    Ok(slice_recall_for_qa(&recalled, qa_top_k, max_context_chars))
+    Ok(prepare_qa_context(&case.question, &recalled, opts))
 }
 
 pub(crate) fn build_answerer_prompts(

@@ -7,17 +7,17 @@ use super::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TurnRole {
+pub enum TurnRole {
     User,
     Assistant,
     Other,
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct ParsedTurn {
-    pub(super) role: TurnRole,
-    label: String,
-    pub(super) body: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedTurn {
+    pub role: TurnRole,
+    pub label: String,
+    pub body: String,
 }
 
 pub(super) struct TurnExchange {
@@ -25,7 +25,7 @@ pub(super) struct TurnExchange {
     rendered_turns: Vec<String>,
 }
 
-pub(super) fn strip_leading_iso_header(text: &str) -> &str {
+pub fn split_leading_iso_header(text: &str) -> (Option<&str>, &str) {
     if let Some((first_line, rest)) = text.split_once('\n') {
         let trimmed = first_line.trim();
         if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
@@ -33,14 +33,18 @@ pub(super) fn strip_leading_iso_header(text: &str) -> &str {
             let is_iso = parse_iso8601(candidate).is_some()
                 || chrono::NaiveDate::parse_from_str(candidate, "%Y-%m-%d").is_ok();
             if is_iso {
-                return rest.trim();
+                return (Some(trimmed), rest.trim());
             }
         }
     }
-    text
+    (None, text)
 }
 
-pub(super) fn parse_dialogue_turns(text: &str) -> Vec<ParsedTurn> {
+pub fn strip_leading_iso_header(text: &str) -> &str {
+    split_leading_iso_header(text).1
+}
+
+pub fn parse_dialogue_turns(text: &str) -> Vec<ParsedTurn> {
     let mut turns: Vec<ParsedTurn> = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim_end();
@@ -119,7 +123,7 @@ pub(super) fn group_turns_into_exchanges(turns: &[ParsedTurn]) -> Vec<TurnExchan
     exchanges
 }
 
-fn format_turn(turn: &ParsedTurn) -> String {
+pub fn format_turn(turn: &ParsedTurn) -> String {
     if turn.label.is_empty() {
         turn.body.trim().to_string()
     } else {

@@ -11,6 +11,7 @@ use crate::metrics::{
     accumulate_receipt, finalize_by_type, BenchSummary, CaseReceipt, MetricAccumulator,
     MetricReport, QaSummaryConfig,
 };
+use crate::qa::QaFocusMode;
 use crate::{ensure_parent_dir, resolve_max_tokens, Args};
 
 pub(crate) fn run_merge_receipts(args: &Args) -> Result<()> {
@@ -90,12 +91,15 @@ pub(crate) fn run_merge_receipts(args: &Args) -> Result<()> {
             true,
             judge_thinking_on,
         );
+        let focus_mode = QaFocusMode::parse(&args.qa_focus_mode)?;
         (
             "e2e_qa".to_string(),
             Some(QaSummaryConfig {
                 mode: "merged_receipts".to_string(),
                 qa_top_k: detected_qa_top_k,
                 qa_max_context_chars: args.qa_max_context_chars,
+                qa_focus_mode: focus_mode.as_str().to_string(),
+                qa_max_assistant_turns: args.qa_max_assistant_turns,
                 answer_provider: ans_provider.as_str().to_string(),
                 answer_model: args.answer_model.clone(),
                 answer_temperature: args.answer_temperature,
@@ -249,7 +253,7 @@ fn render_e2e_markdown_summary(summary: &BenchSummary) -> String {
         .map(|a| format!("{:.1}%", a * 100.0))
         .unwrap_or_else(|| "-".to_string());
 
-    let (ans_info, judge_info, qa_top_k_str, mode_str) = match summary.qa_config {
+    let (ans_info, judge_info, qa_top_k_str, focus_str, mode_str) = match summary.qa_config {
         Some(ref cfg) => (
             format_model_with_thinking(
                 &cfg.answer_provider,
@@ -262,12 +266,21 @@ fn render_e2e_markdown_summary(summary: &BenchSummary) -> String {
                 cfg.judge_thinking_level.as_deref(),
             ),
             cfg.qa_top_k.to_string(),
+            if cfg.qa_focus_mode == "focused" {
+                format!(
+                    ", `qa_focus_mode=focused`, `qa_max_assistant_turns={}`",
+                    cfg.qa_max_assistant_turns
+                )
+            } else {
+                String::new()
+            },
             cfg.mode.as_str(),
         ),
         None => (
             "-".to_string(),
             "-".to_string(),
             "-".to_string(),
+            String::new(),
             summary.evaluation_type.as_str(),
         ),
     };
@@ -284,7 +297,7 @@ fn render_e2e_markdown_summary(summary: &BenchSummary) -> String {
     let _ = writeln!(
         &mut out,
         "- **Config**: `provider={prov}`, `model={model}`, `dims={dims_str}`, `sleep={sleep}`, \
-         `top_k={top_k}`, `qa_top_k={qa_top_k_str}`, `N={}`",
+         `top_k={top_k}`, `qa_top_k={qa_top_k_str}`{focus_str}, `N={}`",
         summary.total_cases
     );
     let _ = writeln!(

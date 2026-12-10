@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::core::domain::{RecallQuery, ScopeUri};
-use crate::retrieval::{render_context_blocks, HybridRetriever};
+use crate::retrieval::{render_focused_context_blocks, ContextFocusConfig, HybridRetriever};
 
 use super::McpServer;
 
@@ -106,7 +106,11 @@ impl<'a> McpServer<'a> {
         }
         let retriever = HybridRetriever::new(self.store, self.embedder);
         let result = retriever.recall(&query).map_err(|e| e.to_string())?;
-        let rendered = render_context_blocks(&result, true);
+        let mut focus_cfg = ContextFocusConfig::from_env();
+        if args.get("full").and_then(Value::as_bool) == Some(true) {
+            focus_cfg.enabled = false;
+        }
+        let rendered = render_focused_context_blocks(query_text, &result, true, focus_cfg);
         if rendered.is_empty() {
             Ok("No matching memories found.".to_string())
         } else {
