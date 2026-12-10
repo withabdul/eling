@@ -1,3 +1,5 @@
+use crate::core::config::{load_global_config, EmbedFileConfig};
+
 #[cfg(feature = "local-onnx")]
 use super::OnnxEmbedder;
 use super::{Embedder, NoopEmbedder, OllamaEmbedder, OpenAiEmbedder};
@@ -9,6 +11,19 @@ pub(crate) fn resolve_sleep_embed_timeout_ms(
     sleep_override: Option<u64>,
 ) -> u64 {
     sleep_override.unwrap_or_else(|| base_timeout_ms.max(SLEEP_EMBED_DEFAULT_TIMEOUT_MS))
+}
+
+fn non_empty_trimmed(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn env_non_empty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .as_deref()
+        .and_then(|value| non_empty_trimmed(Some(value)))
 }
 
 #[derive(Debug, Clone)]
@@ -24,23 +39,63 @@ pub struct EmbedderConfig {
 
 impl EmbedderConfig {
     pub fn from_env(fail_open: bool) -> Self {
-        let provider = std::env::var("ELING_EMBED_PROVIDER")
-            .unwrap_or_else(|_| "none".to_string())
-            .to_lowercase();
-        let model =
-            std::env::var("ELING_EMBED_MODEL").unwrap_or_else(|_| "embeddinggemma-2".to_string());
+        let global = load_global_config(None);
+        Self::from_env_with_file(global.embed.as_ref(), fail_open)
+    }
+
+    pub fn from_env_with_file(file_cfg: Option<&EmbedFileConfig>, fail_open: bool) -> Self {
+        Self::resolve_from_sources(
+            file_cfg,
+            env_non_empty("ELING_EMBED_PROVIDER"),
+            env_non_empty("ELING_EMBED_MODEL"),
+            env_non_empty("ELING_EMBED_URL"),
+            env_non_empty("ELING_EMBED_API_KEY"),
+            env_non_empty("ELING_EMBED_DIMS").and_then(|v| v.parse::<usize>().ok()),
+            env_non_empty("ELING_EMBED_TIMEOUT_MS").and_then(|v| v.parse::<u64>().ok()),
+            fail_open,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn resolve_from_sources(
+        file_cfg: Option<&EmbedFileConfig>,
+        env_provider: Option<String>,
+        env_model: Option<String>,
+        env_url: Option<String>,
+        env_api_key: Option<String>,
+        env_dims: Option<usize>,
+        env_timeout_ms: Option<u64>,
+        fail_open: bool,
+    ) -> Self {
+        let normalized_env_provider = env_provider.map(|v| v.to_lowercase());
+        let file_provider = file_cfg
+            .and_then(|c| non_empty_trimmed(c.provider.as_deref()))
+            .map(|v| v.to_lowercase());
+        let provider = normalized_env_provider
+            .clone()
+            .or_else(|| file_provider.clone())
+            .unwrap_or_else(|| "none".to_string());
+        let use_file_defaults = match (&normalized_env_provider, &file_provider) {
+            (Some(_), Some(fp)) => *fp == provider,
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        let fallback_cfg = if use_file_defaults { file_cfg } else { None };
+        let model = env_model
+            .or_else(|| fallback_cfg.and_then(|c| non_empty_trimmed(c.model.as_deref())))
+            .unwrap_or_else(|| "embeddinggemma-2".to_string());
         let default_url = match provider.as_str() {
             "openai" | "openai-compatible" => "https://api.openai.com/v1".to_string(),
             _ => "http://127.0.0.1:11434".to_string(),
         };
-        let base_url = std::env::var("ELING_EMBED_URL").unwrap_or(default_url);
-        let api_key = std::env::var("ELING_EMBED_API_KEY").ok();
-        let target_dims = std::env::var("ELING_EMBED_DIMS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok());
-        let timeout_ms = std::env::var("ELING_EMBED_TIMEOUT_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
+        let base_url = env_url
+            .or_else(|| fallback_cfg.and_then(|c| non_empty_trimmed(c.url.as_deref())))
+            .unwrap_or(default_url);
+        let api_key = env_api_key
+            .or_else(|| fallback_cfg.and_then(|c| non_empty_trimmed(c.api_key.as_deref())));
+        let target_dims = env_dims.or_else(|| fallback_cfg.and_then(|c| c.dims));
+        let timeout_ms = env_timeout_ms
+            .or_else(|| fallback_cfg.and_then(|c| c.timeout_ms))
             .unwrap_or(if fail_open { 150 } else { 15_000 });
         Self {
             provider,
@@ -54,10 +109,15 @@ impl EmbedderConfig {
     }
 
     pub fn from_env_for_sleep() -> Self {
-        let mut config = Self::from_env(true);
-        let sleep_override = std::env::var("ELING_SLEEP_EMBED_TIMEOUT_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok());
+        let global = load_global_config(None);
+        Self::from_env_for_sleep_with_file(global.embed.as_ref())
+    }
+
+    pub fn from_env_for_sleep_with_file(file_cfg: Option<&EmbedFileConfig>) -> Self {
+        let mut config = Self::from_env_with_file(file_cfg, true);
+        let sleep_override = env_non_empty("ELING_SLEEP_EMBED_TIMEOUT_MS")
+            .and_then(|v| v.parse::<u64>().ok())
+            .or_else(|| file_cfg.and_then(|c| c.sleep_timeout_ms));
         config.timeout_ms = resolve_sleep_embed_timeout_ms(config.timeout_ms, sleep_override);
         config
     }

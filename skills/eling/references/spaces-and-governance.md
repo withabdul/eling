@@ -88,7 +88,7 @@ Hooks automatically spawn detached one-shot `eling sleep` workers on `SessionSta
 | `ELING_DB_PATH` | `~/.eling/memory.db` | Centralized SQLite database path |
 | `ELING_RULES_PATH` | `$PLUGIN_ROOT/rules/AGENTS.md` → `~/.eling/AGENTS.md` | Auto-generated standing rules file |
 | `ELING_SPACE` / `ELING_AUTHOR` / `ELING_SCOPE_URI` | `.eling.json` / `~/.eling/config.json` | Namespace & provenance overrides |
-| `ELING_EMBED_PROVIDER` | `none` | `ollama`, `openai`, `onnx`, or `none` (FTS-only) |
+| `ELING_EMBED_PROVIDER` | `embed.provider` in `~/.eling/config.json`, then `none` | `ollama`, `openai-compatible`, `onnx`, or `none` (configure anytime with `eling embed install <ollama\|llama-server\|openai-compatible>`) |
 | `ELING_EMBED_MODEL` / `ELING_EMBED_DIMS` | `embeddinggemma-2` / full | Embedding model and optional Matryoshka dims |
 | `ELING_SLEEP_SEMANTIC_DEDUP` | `false` | Enable semantic deduplication during sleep |
 | `ELING_SLEEP_LLM_FOLD` | `false` | Enable LLM-assisted episodic note folding |

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use eling::core::domain::ItemType;
 use eling::hooks::{HookEventKind, HookHarness};
 
+use super::embed::EmbedCommands;
 use super::integrations::IntegrationsCommands;
 use super::review::ReviewCommands;
 
@@ -198,6 +199,14 @@ pub(crate) enum Commands {
         harness: HookHarnessArg,
         #[arg(value_enum)]
         event: HookEventArg,
+    },
+    #[command(
+        visible_alias = "embedding",
+        about = "Install, inspect, or uninstall embedding provider configuration"
+    )]
+    Embed {
+        #[command(subcommand)]
+        action: EmbedCommands,
     },
     #[command(
         visible_alias = "integration",

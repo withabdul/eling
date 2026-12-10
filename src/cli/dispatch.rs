@@ -9,6 +9,7 @@ use eling::core::redact::RedactionConfig;
 use eling::store::MemoryStore;
 
 use super::args::{Cli, Commands};
+use super::embed::handle_embed_command;
 use super::integrations::handle_integrations_command;
 use super::memory::{
     handle_forget, handle_grep, handle_ingest, handle_recall, handle_remember, handle_timeline,
@@ -26,6 +27,9 @@ use super::update::{handle_update_command, UpdateOptions};
 
 pub(crate) fn run() -> Result<()> {
     let cli = Cli::parse();
+    if let Commands::Embed { action } = cli.command {
+        return handle_embed_command(action);
+    }
     if let Commands::Integrations { action } = cli.command {
         return handle_integrations_command(action);
     }
@@ -268,6 +272,7 @@ pub(crate) fn run() -> Result<()> {
             harness.into(),
             event.into(),
         ),
+        Commands::Embed { .. } => unreachable!("embed command handled before store open"),
         Commands::Integrations { .. } => {
             unreachable!("integrations command handled before store open")
         }

@@ -262,6 +262,18 @@ eling integrations list                        # inspect installed status
 | **Hermes Agent** | `integrations/hermes/` | Zero-dependency Python `MemoryProvider` plugin (`eling hook --harness hermes <event>`) + frozen `AGENTS.md` + optional `expose_tools` |
 | **Any MCP Client *(Deprecated)*** | `integrations/mcp/generic.json` | Legacy stdio MCP fallback (`eling mcp`) for clients without shell access |
 
+#### Configure Embeddings via CLI
+
+Forgot to pass `--embed` / `ELING_EMBED` during install? Configure local or OpenAI-compatible embeddings anytime — saved directly to `~/.eling/config.json` (active immediately without restarting your shell; `ELING_EMBED_*` env vars still take precedence if set):
+
+```bash
+eling embed install ollama                                              # pulls embeddinggemma-2 and writes ~/.eling/config.json
+eling embed install llama-server                                        # writes ~/.eling/config.json + eling-embed-server launcher
+eling embed install openai-compatible --url https://api.openai.com/v1 --model text-embedding-3-small --api-key "$OPENAI_API_KEY"
+eling embed status                                                      # inspect effective provider, config, env overrides, and binaries
+eling embed uninstall                                                   # remove saved embed config and local launchers
+```
+
 ### 3. Use Directly via CLI
 
 ```bash
@@ -392,7 +404,7 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 | `ELING_REDACT_ALLOW` | *(unset)* | Comma-separated literal values exempt from redaction |
 | `ELING_REDACT_ALLOW_KEYS` | *(unset)* | Comma-separated env/config key names exempt from `env_secret` redaction |
 | `ELING_REDACT_DISABLE_KINDS` | *(unset)* | Comma-separated kinds to disable (`private_key`, `connection_string`, `auth_header`, `jwt`, `api_key`, `env_secret`) |
-| `ELING_EMBED_PROVIDER` | `none` | `ollama`, `openai`, `onnx` (with `--features local-onnx`), or `none` |
+| `ELING_EMBED_PROVIDER` | `embed.provider` in `~/.eling/config.json`, then `none` | `ollama`, `openai-compatible` (`openai`), `onnx` (with `--features local-onnx`), or `none` (configure via `eling embed install`) |
 | `ELING_EMBED_MODEL` | `embeddinggemma-2` | Embedding model identifier (auto-applies EmbeddingGemma task prefixes) |
 | `ELING_EMBED_URL` | `http://127.0.0.1:11434` (`ollama`) / `https://api.openai.com/v1` (`openai`) | Embedding server base URL |
 | `ELING_EMBED_API_KEY` | *(unset)* | Optional Bearer token for OpenAI-compatible embedding endpoints |

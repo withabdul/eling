@@ -2,13 +2,33 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use crate::core::domain::{sanitize_slug, ScopeUri};
-use crate::core::error::Result;
+use crate::core::error::{ElingError, Result};
 use crate::core::redact::{RedactionConfig, RedactionFileConfig};
 
 pub const DEFAULT_SPACE: &str = "personal";
 pub const DEFAULT_AUTHOR: &str = "me";
 pub const WORKSPACE_CONFIG_FILENAME: &str = ".eling.json";
 pub const GLOBAL_CONFIG_FILENAME: &str = "config.json";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmbedFileConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dims: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hf_model: Option<String>,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GlobalConfig {
@@ -20,6 +40,8 @@ pub struct GlobalConfig {
     pub db_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redaction: Option<RedactionFileConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed: Option<EmbedFileConfig>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -84,6 +106,21 @@ pub fn load_global_config(path: Option<&Path>) -> GlobalConfig {
         return GlobalConfig::default();
     };
     serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn write_global_config(path: Option<&Path>, config: &GlobalConfig) -> Result<PathBuf> {
+    let target = match path {
+        Some(p) => p.to_path_buf(),
+        None => default_global_config_path().ok_or_else(|| {
+            ElingError::InvalidInput("unable to resolve global config path".to_string())
+        })?,
+    };
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let encoded = serde_json::to_string_pretty(config)?;
+    std::fs::write(&target, format!("{encoded}\n"))?;
+    Ok(target)
 }
 
 pub fn load_workspace_config(start_dir: Option<&Path>) -> Option<(PathBuf, WorkspaceConfig)> {

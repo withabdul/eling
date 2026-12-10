@@ -1,7 +1,10 @@
+use crate::core::config::EmbedFileConfig;
 use crate::core::domain::{ActorRole, ItemType, MemoryEvent, ScopeUri, VerificationStatus};
 use crate::core::error::Result;
 
-use super::embedder::{resolve_sleep_embed_timeout_ms, Embedder, OllamaEmbedder, OpenAiEmbedder};
+use super::embedder::{
+    resolve_sleep_embed_timeout_ms, Embedder, EmbedderConfig, OllamaEmbedder, OpenAiEmbedder,
+};
 use super::llm::{GeminiLlm, LlmConsolidationClient, OpenAiCompatibleLlm};
 use super::test_support::spawn_mock_http_server;
 
@@ -231,4 +234,63 @@ fn embedder_fail_open_handles_http_200_non_json_and_openai_sorts_by_index() -> R
     assert_eq!(vectors[1].as_deref(), Some([0.0_f32, 1.0_f32].as_slice()));
     let _ = h_openai_idx.join();
     Ok(())
+}
+
+#[test]
+fn embedder_config_resolves_file_fallback_and_env_overrides() {
+    let file_cfg = EmbedFileConfig {
+        provider: Some("ollama".to_string()),
+        url: Some("http://127.0.0.1:11434".to_string()),
+        model: Some("embeddinggemma-2".to_string()),
+        api_key: None,
+        dims: Some(512),
+        timeout_ms: Some(250),
+        sleep_timeout_ms: None,
+        hf_model: None,
+    };
+
+    let from_file = EmbedderConfig::resolve_from_sources(
+        Some(&file_cfg),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        true,
+    );
+    assert_eq!(from_file.provider, "ollama");
+    assert_eq!(from_file.base_url, "http://127.0.0.1:11434");
+    assert_eq!(from_file.target_dims, Some(512));
+    assert_eq!(from_file.timeout_ms, 250);
+
+    let field_override = EmbedderConfig::resolve_from_sources(
+        Some(&file_cfg),
+        None,
+        Some("nomic-embed-text".to_string()),
+        None,
+        None,
+        Some(256),
+        None,
+        true,
+    );
+    assert_eq!(field_override.provider, "ollama");
+    assert_eq!(field_override.model, "nomic-embed-text");
+    assert_eq!(field_override.base_url, "http://127.0.0.1:11434");
+    assert_eq!(field_override.target_dims, Some(256));
+
+    let provider_override = EmbedderConfig::resolve_from_sources(
+        Some(&file_cfg),
+        Some("openai-compatible".to_string()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        true,
+    );
+    assert_eq!(provider_override.provider, "openai-compatible");
+    assert_eq!(provider_override.base_url, "https://api.openai.com/v1");
+    assert_eq!(provider_override.target_dims, None);
+    assert_eq!(provider_override.timeout_ms, 150);
 }

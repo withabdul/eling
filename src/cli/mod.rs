@@ -1,5 +1,6 @@
 mod args;
 mod dispatch;
+mod embed;
 mod integrations;
 mod memory;
 mod ops;
