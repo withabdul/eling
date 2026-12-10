@@ -5,6 +5,20 @@ edition = "2021"
 rust-version = "1.85"
 description = "Local-first, low-infra high-recall AI memory engine and Antigravity plugin"
 license = "Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/withabdul/eling"
+homepage = "https://github.com/withabdul/eling"
+keywords = ["ai", "memory", "agent", "sqlite", "cli"]
+categories = ["command-line-utilities", "database"]
+include = [
+    "/src/**",
+    "/integrations/**",
+    "/plugin/**",
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE",
+    "/NOTICE",
+]
 
 [lib]
 name = "eling"
