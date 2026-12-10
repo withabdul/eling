@@ -4,6 +4,27 @@ All notable changes to `eling` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-10
+
+### Added
+- **Hermes Agent Integration & `eling integrations` CLI:**
+  - Added zero-dependency Python `MemoryProvider` plugin (`integrations/hermes/`) and native Rust `--harness hermes` hook adapter (`src/hooks/hermes.rs`) sharing the centralized `~/.eling/memory.db` store across Antigravity, Codex, Cursor, OpenCode, and Hermes.
+  - Supports frozen session-start `AGENTS.md` snapshots, `prefetch` hybrid recall, non-blocking `<5 ms` L0 turn sync, Checkpoint API v2 (`on_pre_compress`), `post_tool_call` receipt recording, optional `MEMORY.md` mirroring, and optional static fallback tool schemas.
+  - Added `eling integrations` CLI subcommand (`src/cli/integrations/`) and updated `install.sh` / `install.ps1` with Hermes wiring.
+- **Dialogue-Aware Focused Context Packing (Zero-LLM Token Reduction):**
+  - Added deterministic dialogue-aware context packer (`src/retrieval/focus.rs`) and `render_focused_context_blocks` (`src/retrieval/render.rs`) that retains all `User:` turns verbatim plus the top-8 query-relevant `Assistant:` turns (cutting long-dialogue prompt size by ~75% while leaving non-dialogue records and short dialogues `< 1,200` chars untouched).
+  - Enabled by default in `eling recall` (with `--full` / `--no-focus`, `--max-assistant-turns`, `--max-context-chars`), `PreInvocation` hooks, and MCP search, with env overrides (`ELING_CONTEXT_FOCUS`, `ELING_CONTEXT_MAX_ASSISTANT_TURNS`, `ELING_CONTEXT_MAX_CHARS`).
+  - Added opt-in `--qa-focus-mode off|focused` and `--qa-max-assistant-turns` flags to `bench_longmemeval` and `.github/workflows/e2e-benchmark.yml`.
+- **Write-Path Secret & Credential Redaction Layer + `eling redact`:**
+  - Added pure-Rust, zero-LLM secret scanner (`src/core/redact/`) masking PEM private keys, URI/DB embedded passwords (preserving host), Bearer/Basic/API-key auth headers, JWTs, provider API keys, and `.env` / shell / PowerShell / JSON-YAML secret assignments while ignoring placeholders, env refs, code expressions, and `UPPER_SNAKE_CASE` prose identifiers.
+  - Wired centrally into `append_event`, `insert_item`, `eling remember` fast-path, and pre-truncation tool receipts/failure logs; configurable via `config.json` / `.eling.json` (`redaction.*`), env vars (`ELING_REDACT*`), and `--no-redact`.
+  - Added `eling redact` (`--dry-run` default, `--apply` transactional scrub) to clean existing `memory_events` and `memory_items`, refresh FTS5 indexes, clear stale vectors, and re-sync `AGENTS.md`.
+
+### Changed
+- Refactored large CLI and store modules into focused sub-modules (`<400` LoC per file).
+- Documented local data privacy governance, categorized features table in `README.md`, and skipped CI runs on docs/metadata-only commits.
+- Replaced `LICENSE` with canonical Apache-2.0 text.
+
 ## [0.5.4] - 2026-12-09
 
 ### Added
