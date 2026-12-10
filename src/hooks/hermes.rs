@@ -189,12 +189,13 @@ fn append_hermes_turn_event(
     if cleaned.is_empty() {
         return Ok(false);
     }
+    let redacted = store.redact_text(&cleaned);
     let role_tag = match actor_role {
         ActorRole::User => "user",
         ActorRole::Assistant => "assistant",
         _ => "other",
     };
-    let digest = sha256_hex(&cleaned);
+    let digest = sha256_hex(&redacted);
     let idemp = match turn_index {
         Some(idx) => format!("{session_id}:hermes:{role_tag}:{idx}:{digest}"),
         None => format!("{session_id}:hermes:{role_tag}:{digest}"),
@@ -204,7 +205,7 @@ fn append_hermes_turn_event(
         scope_uri: scope_uri.clone(),
         author_id: author_id.to_string(),
         actor_role,
-        content_raw: cleaned,
+        content_raw: redacted,
         occurred_at: None,
         verification_status: VerificationStatus::Unverified,
         idempotency_key: Some(idemp),

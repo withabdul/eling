@@ -3,6 +3,7 @@ mod dispatch;
 mod integrations;
 mod memory;
 mod ops;
+mod redact;
 mod review;
 mod status;
 mod update;

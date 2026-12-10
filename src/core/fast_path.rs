@@ -187,8 +187,9 @@ pub fn store_remembered_item(
     })?;
     store.mark_events_consolidated(std::slice::from_ref(&event.id), &now_iso8601())?;
 
+    let item_content = store.redact_text(&req.item_content);
     let existing =
-        find_supersede_candidate_item(store, req.scope_uri, req.item_type, &req.item_content, 50)?;
+        find_supersede_candidate_item(store, req.scope_uri, req.item_type, &item_content, 50)?;
     let domain = trust_domain_key(req.scope_uri, req.item_type);
     let incoming_trust = store.get_effective_trust(author_id, &domain)?;
     let decision = match existing {
@@ -224,7 +225,7 @@ pub fn store_remembered_item(
                 item_type: req.item_type,
                 scope_uri: req.scope_uri.clone(),
                 author_id: author_id.to_string(),
-                content: req.item_content,
+                content: item_content,
                 source_event_ids: vec![event.id],
                 valid_from: Some(event.occurred_at),
                 valid_to: None,
@@ -250,7 +251,7 @@ pub fn store_remembered_item(
                 item_type: req.item_type,
                 scope_uri: req.scope_uri.clone(),
                 author_id: author_id.to_string(),
-                content: req.item_content,
+                content: item_content,
                 source_event_ids: vec![event.id],
                 valid_from: Some(event.occurred_at),
                 valid_to: None,
@@ -273,7 +274,7 @@ pub fn store_remembered_item(
                 item_type: req.item_type,
                 scope_uri: req.scope_uri.clone(),
                 author_id: author_id.to_string(),
-                content: req.item_content,
+                content: item_content,
                 source_event_ids: vec![event.id],
                 valid_from: Some(event.occurred_at),
                 valid_to: None,

@@ -280,3 +280,49 @@ fn hermes_hooks_support_prefetch_stop_and_post_tool_use() -> Result<()> {
     assert_eq!(store.store_stats(None)?.events_total, 3);
     Ok(())
 }
+
+#[test]
+fn tool_receipts_and_failures_redact_secrets_before_truncation() -> Result<()> {
+    let long_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwMTIzNDU2Nzg5MCIsIm5hbWUiOiJ0ZXN0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    let receipt = format_tool_receipt(
+        "run_command",
+        Some(&serde_json::json!({
+            "CommandLine": format!("DB_PASS=secretPass99 cargo test -- --header 'Bearer {long_jwt}'")
+        })),
+    )
+    .expect("receipt present");
+    assert!(!receipt.contains("secretPass99"));
+    assert!(!receipt.contains("eyJhbGci"));
+    assert!(receipt.contains("[REDACTED:env_secret]"));
+    assert!(receipt.contains("[REDACTED:auth_header]"));
+
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::parse("space:personal/proj:hooksec")?;
+    let fail_input = PostToolUseInput {
+        common: CommonHookInput {
+            conversation_id: Some("conv-sec".to_string()),
+            ..CommonHookInput::default()
+        },
+        tool_call: Some(ToolCallPayload {
+            id: Some("call-1".to_string()),
+            name: Some("bash".to_string()),
+            args: Some(serde_json::json!({
+                "command": "curl -H 'Authorization: Bearer tok_fail_secret_12345' https://api.example.com"
+            })),
+        }),
+        error: Some(
+            "failed connecting to postgres://admin:failPass88@db.local:5432/app".to_string(),
+        ),
+        step_idx: Some(1),
+    };
+    handle_post_tool_use(&store, &fail_input, Some(&scope))?;
+    let events = store.recent_events(&scope, 5)?;
+    assert_eq!(events.len(), 1);
+    assert!(!events[0].content_raw.contains("tok_fail_secret_12345"));
+    assert!(!events[0].content_raw.contains("failPass88"));
+    assert!(events[0].content_raw.contains("[REDACTED:auth_header]"));
+    assert!(events[0]
+        .content_raw
+        .contains("[REDACTED:connection_string]"));
+    Ok(())
+}

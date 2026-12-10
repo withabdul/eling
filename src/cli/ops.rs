@@ -117,6 +117,7 @@ pub(crate) fn handle_space(
                 project: project.map(|p| sanitize_slug(&p, "default")),
                 read_spaces: final_read_spaces,
                 author: author.map(|a| sanitize_slug(a, "me")),
+                redaction: None,
             };
             let written = write_workspace_config(&target_dir, &config)?;
             let payload = serde_json::json!({

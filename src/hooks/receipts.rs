@@ -1,9 +1,12 @@
 use serde_json::Value;
 
-pub(super) fn format_tool_failure_receipt(
+use crate::core::redact::RedactionConfig;
+
+pub(super) fn format_tool_failure_receipt_with_redaction(
     tool_name: &str,
     args: Option<&Value>,
     err_str: &str,
+    redaction: &RedactionConfig,
 ) -> String {
     let target = args
         .and_then(|v| {
@@ -17,12 +20,15 @@ pub(super) fn format_tool_failure_receipt(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| {
-            s.replace(['\r', '\n'], " ")
+            let masked = redaction.redact(s).text;
+            masked
+                .replace(['\r', '\n'], " ")
                 .chars()
                 .take(160)
                 .collect::<String>()
         });
-    let clean_err: String = err_str
+    let masked_err = redaction.redact(err_str).text;
+    let clean_err: String = masked_err
         .replace(['\r', '\n'], " ")
         .chars()
         .take(160)
@@ -46,7 +52,16 @@ fn is_shell_tool_name(tool_name: &str) -> bool {
     )
 }
 
+#[cfg(test)]
 pub(super) fn format_tool_receipt(tool_name: &str, args: Option<&Value>) -> Option<String> {
+    format_tool_receipt_with_redaction(tool_name, args, &RedactionConfig::default())
+}
+
+pub(super) fn format_tool_receipt_with_redaction(
+    tool_name: &str,
+    args: Option<&Value>,
+    redaction: &RedactionConfig,
+) -> Option<String> {
     if !is_shell_tool_name(tool_name) {
         return None;
     }
@@ -65,7 +80,12 @@ pub(super) fn format_tool_receipt(tool_name: &str, args: Option<&Value>) -> Opti
     if !command_has_verification_verb(cmd) {
         return None;
     }
-    let compact: String = cmd.replace(['\r', '\n'], " ").chars().take(240).collect();
+    let masked = redaction.redact(cmd).text;
+    let compact: String = masked
+        .replace(['\r', '\n'], " ")
+        .chars()
+        .take(240)
+        .collect();
     Some(format!("Verified command succeeded: {compact}"))
 }
 

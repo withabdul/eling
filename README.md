@@ -318,6 +318,10 @@ eling sleep --reembed --json
 # Permanently scrub a topic across all tables, indexes, and AGENTS.md
 eling forget "temporary staging token"
 
+# Scan and scrub credentials already stored in memory.db (dry-run by default)
+eling redact --dry-run
+eling redact --apply --all-scopes
+
 # Check for and install prebuilt CLI updates in place (SHA-256 verified)
 eling update --check
 eling update
@@ -384,6 +388,10 @@ This section provides exact interfaces, invariants, and schemas for AI agents op
 | `ELING_SCOPE_URI` | Auto-derived `space:<space>/proj:<cwd>` | Explicit Scope URI override |
 | `ELING_SPACE` | `space` in `.eling.json` / `~/.eling/config.json`, then `personal` | Active space namespace (`personal` or team space slug) |
 | `ELING_AUTHOR` | `author` in `.eling.json` / `~/.eling/config.json` / OS user | Provenance author identifier separated from `actor_role` |
+| `ELING_REDACT` | `true` (or `redaction.enabled` in config) | Write-path secret/credential redaction (`0`/`false` to disable) |
+| `ELING_REDACT_ALLOW` | *(unset)* | Comma-separated literal values exempt from redaction |
+| `ELING_REDACT_ALLOW_KEYS` | *(unset)* | Comma-separated env/config key names exempt from `env_secret` redaction |
+| `ELING_REDACT_DISABLE_KINDS` | *(unset)* | Comma-separated kinds to disable (`private_key`, `connection_string`, `auth_header`, `jwt`, `api_key`, `env_secret`) |
 | `ELING_EMBED_PROVIDER` | `none` | `ollama`, `openai`, `onnx` (with `--features local-onnx`), or `none` |
 | `ELING_EMBED_MODEL` | `embeddinggemma-2` | Embedding model identifier (auto-applies EmbeddingGemma task prefixes) |
 | `ELING_EMBED_URL` | `http://127.0.0.1:11434` (`ollama`) / `https://api.openai.com/v1` (`openai`) | Embedding server base URL |

@@ -67,6 +67,7 @@ fn workspace_config_resolves_team_write_single_and_read_merge() {
             project: Some("eling".to_string()),
             read_spaces: vec![],
             author: Some("abdul".to_string()),
+            redaction: None,
         },
     )
     .expect("write workspace config");

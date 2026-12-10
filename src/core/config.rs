@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::domain::{sanitize_slug, ScopeUri};
 use crate::core::error::Result;
+use crate::core::redact::{RedactionConfig, RedactionFileConfig};
 
 pub const DEFAULT_SPACE: &str = "personal";
 pub const DEFAULT_AUTHOR: &str = "me";
@@ -17,6 +18,8 @@ pub struct GlobalConfig {
     pub default_space: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub db_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redaction: Option<RedactionFileConfig>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,6 +32,8 @@ pub struct WorkspaceConfig {
     pub read_spaces: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redaction: Option<RedactionFileConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -237,4 +242,10 @@ pub fn resolve_context(
         author_id,
         workspace_config_path,
     }
+}
+
+pub fn resolve_redaction_config(cwd: Option<&Path>, global: &GlobalConfig) -> RedactionConfig {
+    let found_workspace = load_workspace_config(cwd);
+    let workspace_cfg = found_workspace.as_ref().map(|(_, c)| c);
+    RedactionConfig::resolve(global, workspace_cfg)
 }

@@ -14,7 +14,13 @@ Optional user-wide defaults loaded by `load_global_config` (`src/core/config.rs`
 {
   "default_author": "abdul",
   "default_space": "personal",
-  "db_path": "/home/abdul/.eling/memory.db"
+  "db_path": "/home/abdul/.eling/memory.db",
+  "redaction": {
+    "enabled": true,
+    "allow_values": ["local-dummy-token"],
+    "allow_keys": ["CUSTOM_HINT_KEY"],
+    "disabled_kinds": []
+  }
 }
 ```
 
@@ -57,6 +63,10 @@ Create it via `eling space init <space> [--project <slug>] [--read-space <space>
 | `ELING_SCOPE_URI` | Auto-derived | Explicit Scope URI override (disables auto Read-Merge) |
 | `ELING_SPACE` | `personal` | Active space slug override |
 | `ELING_AUTHOR` | OS user / `me` | Active provenance `author_id` override |
+| `ELING_REDACT` | `true` | Enable/disable write-path secret redaction (`0`/`false` to bypass) |
+| `ELING_REDACT_ALLOW` | *(unset)* | Comma-separated literal values exempt from redaction |
+| `ELING_REDACT_ALLOW_KEYS` | *(unset)* | Comma-separated key names exempt from `env_secret` redaction |
+| `ELING_REDACT_DISABLE_KINDS` | *(unset)* | Comma-separated redaction kinds to disable (`private_key`, `connection_string`, `auth_header`, `jwt`, `api_key`, `env_secret`) |
 
 ### Embedding Provider (`src/http/embedder.rs`)
 

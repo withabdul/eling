@@ -12,7 +12,7 @@ use crate::core::governance::{
 use crate::store::{parse_scope_column, MemoryStore};
 
 impl MemoryStore {
-    pub fn insert_item(&self, input: NewMemoryItem) -> Result<MemoryItem> {
+    pub fn insert_item(&self, mut input: NewMemoryItem) -> Result<MemoryItem> {
         let content_trimmed = input.content.trim();
         if content_trimmed.is_empty() {
             return Err(ElingError::InvalidInput(
@@ -35,6 +35,8 @@ impl MemoryStore {
                 input.scope_uri.as_str()
             )));
         }
+
+        input.content = self.redaction.redact(&input.content).text;
 
         let id = format!("itm_{}", Uuid::new_v4().simple());
         let created_at = now_iso8601();

@@ -10,7 +10,7 @@ use crate::core::error::{ElingError, Result};
 use crate::store::{build_scopes_clause, row_to_event, MemoryStore, EVENT_SELECT_COLS};
 
 impl MemoryStore {
-    pub fn append_event(&self, input: NewEvent) -> Result<MemoryEvent> {
+    pub fn append_event(&self, mut input: NewEvent) -> Result<MemoryEvent> {
         let content_trimmed = input.content_raw.trim();
         if content_trimmed.is_empty() {
             return Err(ElingError::InvalidInput(
@@ -23,6 +23,8 @@ impl MemoryStore {
                 return Ok(existing);
             }
         }
+
+        input.content_raw = self.redaction.redact(&input.content_raw).text;
 
         let id = format!("evt_{}", Uuid::new_v4().simple());
         let ingested_at = now_iso8601();

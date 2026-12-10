@@ -1,8 +1,11 @@
 use clap::Parser;
 
-use eling::core::config::{load_global_config, resolve_context, resolve_db_path};
+use eling::core::config::{
+    load_global_config, resolve_context, resolve_db_path, resolve_redaction_config,
+};
 use eling::core::domain::ScopeUri;
 use eling::core::error::Result;
+use eling::core::redact::RedactionConfig;
 use eling::store::MemoryStore;
 
 use super::args::{Cli, Commands};
@@ -14,6 +17,7 @@ use super::ops::{
     handle_conflicts, handle_hook, handle_mcp, handle_migrate_db, handle_rules_sync, handle_sleep,
     handle_space, handle_trust,
 };
+use super::redact::handle_redact;
 use super::resolve_read_scopes;
 use super::resolve_rules_path;
 use super::review::handle_review_command;
@@ -53,7 +57,8 @@ pub(crate) fn run() -> Result<()> {
         cli.author.as_deref(),
         &global_config,
     );
-    let store = MemoryStore::open(&db_path)?;
+    let mut store = MemoryStore::open(&db_path)?;
+    store.set_redaction_config(resolve_redaction_config(cwd.as_deref(), &global_config));
 
     match cli.command {
         Commands::Ingest {
@@ -61,34 +66,46 @@ pub(crate) fn run() -> Result<()> {
             session,
             occurred_at,
             verified,
+            no_redact,
             stdin,
             text,
-        } => handle_ingest(
-            &store,
-            resolved,
-            role,
-            session,
-            occurred_at,
-            verified,
-            stdin,
-            text,
-        ),
+        } => {
+            if no_redact {
+                store.set_redaction_config(RedactionConfig::disabled());
+            }
+            handle_ingest(
+                &store,
+                resolved,
+                role,
+                session,
+                occurred_at,
+                verified,
+                stdin,
+                text,
+            )
+        }
         Commands::Remember {
             item_type,
             session,
+            no_redact,
             stdin,
             json,
             content,
-        } => handle_remember(
-            &store,
-            &resolved,
-            rules_md_path.as_deref(),
-            item_type.into(),
-            session,
-            stdin,
-            json,
-            content,
-        ),
+        } => {
+            if no_redact {
+                store.set_redaction_config(RedactionConfig::disabled());
+            }
+            handle_remember(
+                &store,
+                &resolved,
+                rules_md_path.as_deref(),
+                item_type.into(),
+                session,
+                stdin,
+                json,
+                content,
+            )
+        }
         Commands::Recall {
             author_filter,
             no_merge,
@@ -140,6 +157,25 @@ pub(crate) fn run() -> Result<()> {
         Commands::Forget { query } => {
             handle_forget(&store, &resolved, rules_md_path.as_deref(), query)
         }
+        Commands::Redact {
+            apply,
+            dry_run: _,
+            all_scopes,
+            no_merge,
+            all_projects,
+            read_scopes,
+            json,
+        } => handle_redact(
+            &store,
+            &resolved,
+            rules_md_path.as_deref(),
+            apply,
+            all_scopes,
+            no_merge,
+            all_projects,
+            &read_scopes,
+            json,
+        ),
         Commands::Timeline {
             author_filter,
             no_merge,

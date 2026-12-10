@@ -49,6 +49,8 @@ pub(crate) enum Commands {
         #[arg(long)]
         verified: bool,
         #[arg(long)]
+        no_redact: bool,
+        #[arg(long)]
         stdin: bool,
         text: Option<String>,
     },
@@ -57,6 +59,8 @@ pub(crate) enum Commands {
         item_type: RememberItemTypeArg,
         #[arg(long, default_value = "cli-session")]
         session: String,
+        #[arg(long)]
+        no_redact: bool,
         #[arg(long)]
         stdin: bool,
         #[arg(long)]
@@ -105,6 +109,23 @@ pub(crate) enum Commands {
     },
     Forget {
         query: String,
+    },
+    #[command(about = "Scan and redact secrets stored in memory.db (dry-run by default)")]
+    Redact {
+        #[arg(long, conflicts_with = "dry_run")]
+        apply: bool,
+        #[arg(long, conflicts_with = "apply")]
+        dry_run: bool,
+        #[arg(long)]
+        all_scopes: bool,
+        #[arg(long)]
+        no_merge: bool,
+        #[arg(long)]
+        all_projects: bool,
+        #[arg(long = "read-scope")]
+        read_scopes: Vec<String>,
+        #[arg(long)]
+        json: bool,
     },
     Timeline {
         #[arg(long)]

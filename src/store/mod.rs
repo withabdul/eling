@@ -3,6 +3,7 @@ mod events;
 mod forget;
 mod items;
 mod migrate;
+mod redact;
 mod schema;
 mod search;
 mod state;
@@ -18,11 +19,13 @@ use crate::core::domain::{
     ActorRole, ItemStatus, ItemType, MemoryEvent, MemoryItem, ScopeUri, VerificationStatus,
 };
 use crate::core::error::Result;
+use crate::core::redact::RedactionConfig;
 
 pub use curation::{
     ConflictResolutionReport, ItemInspection, RejectOutcome, ReviewFilter, ReviewListMode,
 };
 pub use migrate::{MigrateDbReport, ScopeSummary};
+pub use redact::DbRedactionReport;
 pub use search::{
     build_phrase_fts_query, build_safe_fts_query, extract_quoted_spans, is_retrieval_stopword,
     ChunkVectorEntry, ScopedVectorIndex,
@@ -35,6 +38,7 @@ pub(crate) const ITEM_SELECT_COLS: &str = "id, item_type, scope_uri, author_id, 
 
 pub struct MemoryStore {
     pub(crate) conn: Connection,
+    pub(crate) redaction: RedactionConfig,
 }
 
 impl MemoryStore {
@@ -62,7 +66,22 @@ impl MemoryStore {
         )?;
         conn.execute_batch(schema::SCHEMA_SQL)?;
         schema::migrate_schema(&conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            redaction: RedactionConfig::from_env(),
+        })
+    }
+
+    pub fn set_redaction_config(&mut self, config: RedactionConfig) {
+        self.redaction = config;
+    }
+
+    pub fn redaction_config(&self) -> &RedactionConfig {
+        &self.redaction
+    }
+
+    pub fn redact_text(&self, input: &str) -> String {
+        self.redaction.redact(input).text
     }
 }
 

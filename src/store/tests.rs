@@ -229,3 +229,77 @@ fn concurrent_lease_acquisition_serializes_cleanly_and_supports_renewal() -> Res
     assert!(!store.renew_lease("renew_key", 99, 180)?);
     Ok(())
 }
+
+#[test]
+fn write_path_and_existing_db_redaction_scrub_secrets_and_fts() -> Result<()> {
+    let mut store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::parse("space:personal/proj:sec")?;
+
+    let evt = store.append_event(NewEvent {
+        session_id: "s1".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "me".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "DB_PASS=superSecret123 postgres://admin:dbPass99@localhost:5432/app"
+            .to_string(),
+        occurred_at: None,
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    assert_eq!(
+        evt.content_raw,
+        "DB_PASS=[REDACTED:env_secret] postgres://admin:[REDACTED:connection_string]@localhost:5432/app"
+    );
+
+    store.set_redaction_config(RedactionConfig::disabled());
+    let raw_evt = store.append_event(NewEvent {
+        session_id: "s2".to_string(),
+        scope_uri: scope.clone(),
+        author_id: "me".to_string(),
+        actor_role: ActorRole::User,
+        content_raw: "API_KEY=legacySecret999".to_string(),
+        occurred_at: None,
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: None,
+    })?;
+    let raw_item = store.insert_item(NewMemoryItem {
+        item_type: ItemType::StandingRule,
+        scope_uri: scope.clone(),
+        author_id: "me".to_string(),
+        content: "Always pass Bearer tok_legacy_1234567890".to_string(),
+        source_event_ids: vec![raw_evt.id.clone()],
+        valid_from: None,
+        valid_to: None,
+        supersedes_id: None,
+        confidence: 1.0,
+        verification_status: VerificationStatus::UserConfirmed,
+    })?;
+    assert!(raw_evt.content_raw.contains("legacySecret999"));
+    assert!(raw_item.content.contains("tok_legacy_1234567890"));
+
+    let cfg = RedactionConfig::default();
+    let dry = store.redact_existing(Some(std::slice::from_ref(&scope)), false, &cfg)?;
+    assert!(dry.dry_run);
+    assert_eq!(dry.redacted_events, 1);
+    assert_eq!(dry.redacted_items, 1);
+    assert!(store
+        .get_event(&raw_evt.id)?
+        .unwrap()
+        .content_raw
+        .contains("legacySecret999"));
+
+    let applied = store.redact_existing(Some(std::slice::from_ref(&scope)), true, &cfg)?;
+    assert!(!applied.dry_run);
+    assert_eq!(applied.redacted_events, 1);
+    assert_eq!(applied.redacted_items, 1);
+    assert_eq!(
+        store.get_event(&raw_evt.id)?.unwrap().content_raw,
+        "API_KEY=[REDACTED:env_secret]"
+    );
+    assert_eq!(
+        store.get_item(&raw_item.id)?.unwrap().content,
+        "Always pass Bearer [REDACTED:auth_header]"
+    );
+    assert!(store.search_fts("legacySecret999", &scope, 10)?.is_empty());
+    Ok(())
+}

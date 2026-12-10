@@ -109,6 +109,7 @@ fn hooks_and_mcp_support_workspace_team_space_author_and_read_merge() -> Result<
             project: Some("portal".to_string()),
             read_spaces: vec![],
             author: Some("abdul".to_string()),
+            redaction: None,
         },
     )?;
 

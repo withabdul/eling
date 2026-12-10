@@ -14,7 +14,9 @@ use crate::sleep::{is_routine_tool_receipt, passes_admission_gate};
 use crate::store::MemoryStore;
 
 use super::process::spawn_detached_sleep;
-use super::receipts::{format_tool_failure_receipt, format_tool_receipt};
+use super::receipts::{
+    format_tool_failure_receipt_with_redaction, format_tool_receipt_with_redaction,
+};
 use super::transcript::{ingest_transcript_delta_with_author, sanitize_transcript_content};
 use super::types::{
     CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput, PreInvocationOutput,
@@ -244,13 +246,14 @@ pub fn handle_stop(
         if let Some(ref last_input) = input.common.last_user_input {
             let trimmed = sanitize_transcript_content(last_input);
             if !trimmed.is_empty() {
-                let idemp = format!("{session_id}:stop:{}", sha256_hex(&trimmed));
+                let redacted = store.redact_text(&trimmed);
+                let idemp = format!("{session_id}:stop:{}", sha256_hex(&redacted));
                 if let Err(err) = store.append_event(NewEvent {
                     session_id: session_id.to_string(),
                     scope_uri: resolved.write_scope,
                     author_id: resolved.author_id,
                     actor_role: ActorRole::User,
-                    content_raw: trimmed,
+                    content_raw: redacted,
                     occurred_at: None,
                     verification_status: VerificationStatus::Unverified,
                     idempotency_key: Some(idemp),
@@ -298,7 +301,12 @@ pub fn handle_post_tool_use(
 
     let err_str = input.error.as_deref().unwrap_or("").trim();
     if !err_str.is_empty() {
-        let failure_text = format_tool_failure_receipt(tool_name, tool.args.as_ref(), err_str);
+        let failure_text = format_tool_failure_receipt_with_redaction(
+            tool_name,
+            tool.args.as_ref(),
+            err_str,
+            store.redaction_config(),
+        );
         let idemp = format!("{session_id}:tool_err:{call_id}");
         if let Err(err) = store.append_event(NewEvent {
             session_id: session_id.to_string(),
@@ -315,7 +323,8 @@ pub fn handle_post_tool_use(
         return Ok(serde_json::json!({}));
     }
 
-    let summary = format_tool_receipt(tool_name, tool.args.as_ref());
+    let summary =
+        format_tool_receipt_with_redaction(tool_name, tool.args.as_ref(), store.redaction_config());
     let Some(receipt_text) = summary else {
         return Ok(serde_json::json!({}));
     };

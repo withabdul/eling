@@ -53,14 +53,14 @@ Reduce read-time prompt context from ~28K tokens/query to **~6.1K–7.0K tokens/
 
 ---
 
-## 4. Write-Path Secret & Credential Redaction Layer — Planned
+## 4. Write-Path Secret & Credential Redaction Layer — Completed
 
-Add a deterministic, zero-LLM secret redaction pass before writing L0 events (`append_event`, `Stop` transcript ingestion, and `PostToolUse` shell receipts/errors) so credentials accidentally typed in chat or shell arguments are masked before touching SQLite or downstream sleep consolidation.
+Deterministic, zero-LLM, zero-extra-dependency secret redaction pass before writing L0 events, L1 curated items, and tool receipts/errors, plus in-place scrubbing for existing databases:
 
-### Scope
-- **Pattern coverage:** `.env` key-value assignments, inline shell env vars (`API_KEY=xxx ...`, `DB_PASS=...`), bearer/basic auth headers, JWTs, common provider API tokens (`sk-...`, `ghp_...`, `AKIA...`, etc.), and database connection strings with embedded passwords (`postgres://user:pass@...`, `mysql://...`, `redis://...`).
-- **Write-path placement:** Run centrally before `store.append_event` (plus `format_tool_receipt` / `format_tool_failure_receipt` in `src/hooks/mod.rs`) so both hook-captured turns and manual `eling ingest` / `eling remember` benefit consistently.
-- **Safety defaults:** Enabled by default with deterministic `[REDACTED:<kind>]` placeholders, configurable allow/bypass rules for local debugging if needed, and zero impact on normal code/symbol recall.
+- **Pure-Rust scanner ([`src/core/redact/`](src/core/redact/)):** Masks PEM private keys (`[REDACTED:private_key]`), DB/URI embedded passwords preserving host (`[REDACTED:connection_string]`), Bearer/Basic/API-key auth headers (`[REDACTED:auth_header]`), JWTs (`[REDACTED:jwt]`), common provider API tokens (`sk-...`, `ghp_...`, `AKIA...`, `AIza...`, `xoxb-...`, etc. -> `[REDACTED:api_key]`), and `.env` / inline shell / PowerShell `$env:` / JSON-YAML secret assignments (`[REDACTED:env_secret]`) while ignoring placeholders, env var refs, non-secret metadata keys, and normal code expressions.
+- **Write-path placement:** Runs centrally inside `MemoryStore::append_event` ([`src/store/events.rs`](src/store/events.rs)), `MemoryStore::insert_item` ([`src/store/items/graph.rs`](src/store/items/graph.rs)), `store_remembered_item` ([`src/core/fast_path.rs`](src/core/fast_path.rs)), and pre-truncation in `format_tool_receipt_with_redaction` / `format_tool_failure_receipt_with_redaction` ([`src/hooks/receipts.rs`](src/hooks/receipts.rs)).
+- **Configuration & bypass:** Enabled by default; configurable via `~/.eling/config.json` and `.eling.json` (`redaction.enabled`, `allow_values`, `allow_keys`, `disabled_kinds`), environment variables (`ELING_REDACT`, `ELING_REDACT_ALLOW`, `ELING_REDACT_ALLOW_KEYS`, `ELING_REDACT_DISABLE_KINDS`), and `--no-redact` on `eling ingest` / `eling remember`.
+- **Existing DB scrubbing (`eling redact`):** Safe dry-run by default (`eling redact --dry-run`) and transactional in-place scrubbing with `--apply` (`src/store/redact.rs`, `src/cli/redact.rs`) that updates `memory_events`, `memory_items`, FTS5 indexes, clears stale vectors, and re-syncs `AGENTS.md`.
 
 ---
 
