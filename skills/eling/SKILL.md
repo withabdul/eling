@@ -37,6 +37,11 @@ Use the CLI rather than `eling mcp` (the MCP server is deprecated in favor of CL
 | Consolidate logs or backfill vectors | `eling sleep` | Runs a lease-guarded one-shot sleep cycle (`--reembed` after embedding model changes). |
 | Configure workspace / team namespaces | `eling space` | Shows active scope resolution or initializes `.eling.json`. |
 | Check store health, counts, and active providers | `eling status` | Reports DB size, event/item/vector counts, `AGENTS.md` status, and active providers in one call. |
+| Find or mask credentials already stored in memory | `eling redact` | Dry-run by default; `--apply` masks secrets in place and keeps the rest of the record. |
+| Turn semantic embeddings on or off | `eling embed` | Installs, inspects, or removes the embedding provider in `~/.eling/config.json`. |
+| Wire hooks into a coding agent | `eling integrations` | Lists, installs, or uninstalls templates for Hermes, Antigravity, Codex, Cursor, and OpenCode. |
+| Update the CLI binary | `eling update` | Installs a release in place and verifies SHA-256 when the release has checksums (`--check` only reports). |
+| Share one database between machines | `eling serve` | Runs the optional HTTP server; clients set `ELING_SERVER_URL` and `ELING_SERVER_TOKEN`. |
 
 ## Daily Examples
 
@@ -61,6 +66,14 @@ Write concise, standalone statements for `eling remember` (e.g., `"Always use bu
 
 Before running `eling forget` on a very broad or single-word query (like `"config"` or `"test"`), preview matches with `eling grep` or confirm with the user so unrelated history is not wiped.
 
+Eling masks detected credentials (`[REDACTED:<kind>]`) before it stores text. Do not store secrets on purpose, and use `--no-redact` only when the user asks for it. `eling redact --apply` and `eling forget` change stored data, so show the dry-run or matches first.
+
+`eling recall` shortens long dialogues to all user turns plus the most relevant assistant turns. Add `--full` when you need the complete text.
+
+## Shared Server Mode
+
+When `ELING_SERVER_URL` is set, the CLI and hooks use a shared `eling serve` instance and the local `memory.db` is not used. `eling status` then shows `server_url`. The commands `review`, `conflicts`, `trust`, `redact`, `migrate-db`, and `space list` return an error in this mode: tell the user to run them on the server host with `ELING_SERVER_URL` unset. Other people can read what you store there, so write to the correct space.
+
 ## Evidence Discipline
 
 1. **Prefer newer and verified claims**: Favor the latest ISO-8601 timestamp and `user_confirmed` / `tool_verified` items over older or `unverified` notes.
@@ -70,5 +83,5 @@ Before running `eling forget` on a very broad or single-word query (like `"confi
 
 ## References (Load Only When Needed)
 
-- **[references/cli-reference.md](references/cli-reference.md)** — Read when you need exact flags, JSON output fields, `migrate-db` / `rules-sync`, or shell quoting details.
+- **[references/cli-reference.md](references/cli-reference.md)** — Read when you need exact flags, JSON output fields, `redact` / `embed` / `integrations` / `update` / `serve` / `migrate-db` / `rules-sync`, or shell quoting details.
 - **[references/spaces-and-governance.md](references/spaces-and-governance.md)** — Read when working with team spaces (`.eling.json`, Write-Single / Read-Merge), `CONTESTED` conflict resolution (`eling review`), verification gates, `eling trust`, `eling sleep` options, or environment variables.

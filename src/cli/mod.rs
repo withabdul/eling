@@ -5,6 +5,7 @@ mod integrations;
 mod memory;
 mod ops;
 mod redact;
+mod remote;
 mod review;
 mod status;
 mod update;

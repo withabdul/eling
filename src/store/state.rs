@@ -1,13 +1,13 @@
 use chrono::{Duration, Utc};
 use rusqlite::{params, params_from_iter, OptionalExtension, Transaction, TransactionBehavior};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 use crate::core::domain::{now_iso8601, parse_iso8601, ScopeUri};
 use crate::core::error::Result;
 use crate::store::{build_scopes_clause, MemoryStore};
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StoreStats {
     pub events_total: usize,
     pub events_unconsolidated: usize,

@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 use super::super::{CommonHookInput, PostToolUseInput, SystemMessageStep, ToolCallPayload};
 
-pub(in crate::hooks) fn parse_stdin_value(raw: &str) -> Value {
+pub(crate) fn parse_stdin_value(raw: &str) -> Value {
     match serde_json::from_str::<Value>(raw) {
         Ok(val) => val,
         Err(err) => {
@@ -12,7 +12,7 @@ pub(in crate::hooks) fn parse_stdin_value(raw: &str) -> Value {
     }
 }
 
-pub(in crate::hooks) fn normalize_common_input(payload: &Value) -> CommonHookInput {
+pub(crate) fn normalize_common_input(payload: &Value) -> CommonHookInput {
     let conversation_id = first_str(
         payload,
         &[

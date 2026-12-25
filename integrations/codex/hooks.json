@@ -2,14 +2,24 @@
   "hooks": {
     "SessionStart": [
       {
-        "type": "command",
-        "command": "eling hook --harness codex session-start"
+        "hooks": [
+          {
+            "type": "command",
+            "command": "eling hook --harness codex session-start",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
       {
-        "type": "command",
-        "command": "eling hook --harness codex pre-invocation"
+        "hooks": [
+          {
+            "type": "command",
+            "command": "eling hook --harness codex pre-invocation",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -18,15 +28,21 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eling hook --harness codex post-tool-use"
+            "command": "eling hook --harness codex post-tool-use",
+            "timeout": 10
           }
         ]
       }
     ],
     "Stop": [
       {
-        "type": "command",
-        "command": "eling hook --harness codex stop"
+        "hooks": [
+          {
+            "type": "command",
+            "command": "eling hook --harness codex stop",
+            "timeout": 10
+          }
+        ]
       }
     ]
   }

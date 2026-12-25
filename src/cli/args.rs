@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use eling::core::domain::ItemType;
 use eling::hooks::{HookEventKind, HookHarness};
+use eling::server::DEFAULT_BIND;
 
 use super::embed::EmbedCommands;
 use super::integrations::IntegrationsCommands;
@@ -12,7 +13,8 @@ use super::review::ReviewCommands;
 #[command(
     name = "eling",
     version,
-    about = "Local-first centralized AI memory engine with spaces and provenance"
+    about = "Local-first centralized AI memory engine with spaces and provenance",
+    after_help = "Set ELING_SERVER_URL and ELING_SERVER_TOKEN to use a shared `eling serve` instance."
 )]
 pub(crate) struct Cli {
     #[arg(long, env = "ELING_DB_PATH", global = true)]
@@ -231,6 +233,18 @@ pub(crate) enum Commands {
         json: bool,
         #[arg(long, env = "ELING_REPO")]
         repo: Option<String>,
+    },
+    #[command(about = "Serve this memory database over HTTP for remote CLI clients and hooks")]
+    Serve {
+        #[arg(long, env = "ELING_SERVER_BIND", default_value = DEFAULT_BIND)]
+        bind: String,
+        #[arg(
+            long,
+            env = "ELING_SERVER_TOKEN",
+            hide_env_values = true,
+            help = "Bearer token that clients must send (prefer the environment variable)"
+        )]
+        token: Option<String>,
     },
     #[command(
         about = "[DEPRECATED] Run legacy stdio MCP server (prefer CLI + hooks + eling skill)"

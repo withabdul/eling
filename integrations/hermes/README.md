@@ -63,9 +63,14 @@ memory:
 | `prefetch(query)` | `eling hook --harness hermes pre-invocation` | EN/ID fast-path directives + 3-path hybrid recall + delta tracking |
 | `sync_turn(user, assistant)` | `eling hook --harness hermes stop` (daemon thread via `spawn_context_thread`) | Non-blocking verbatim L0 SQLite append (`<5 ms`, `$0` LLM) |
 | `on_pre_compress(messages)` | Flushes turns + `eling hook --harness hermes stop` (`force_sleep: true`) | Checkpoint API v2 (`require_checkpoint` fail-closed) |
+| `on_session_switch(new_session_id)` | Rebinds later writes to the new session | Waits for the pending turn sync first |
 | `on_session_end(messages)` | Flushes turns + detached one-shot `eling sleep` | Consolidates session backlog |
 | `on_memory_write(...)` | Optional mirror to `eling remember` / `eling forget` | Off by default (`mirror_memory_writes: false`) |
 | `post_tool_call` (observer) | `eling hook --harness hermes post-tool-use` | Captures verified shell receipts and tool failures |
+
+## Shared Server Mode
+
+Set `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` in the environment of the Hermes process to send hooks and tools to a shared [`eling serve`](https://github.com/withabdul/eling/blob/main/docs/server.md) instance. The plugin itself does not change. On a new client, run `eling rules-sync` in the project folder before you start Hermes, because the plugin reads the local rules file one time at the start of the session. When the server is not reachable, `on_pre_compress(require_checkpoint=True)` raises an error instead of losing the checkpoint.
 
 ## Prompt-Cache Safety
 

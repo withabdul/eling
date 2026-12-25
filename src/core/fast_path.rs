@@ -1,5 +1,5 @@
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
 
@@ -39,7 +39,7 @@ pub enum FastPathOutcome {
     },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RememberOutcome {
     pub item: MemoryItem,
     pub superseded_id: Option<String>,
@@ -364,7 +364,10 @@ pub fn sync_standing_rules_file(
         Some(scope) => store.list_active_standing_rules(scope, 150)?,
         None => store.list_all_active_standing_rules(150)?,
     };
-    let markdown = render_standing_rules_markdown(&rules);
+    write_rules_file(rules_md_path, &render_standing_rules_markdown(&rules))
+}
+
+pub fn write_rules_file(rules_md_path: &Path, markdown: &str) -> Result<()> {
     let parent = rules_md_path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() {
         std::fs::create_dir_all(parent)?;

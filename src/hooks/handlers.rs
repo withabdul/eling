@@ -17,7 +17,9 @@ use super::process::spawn_detached_sleep;
 use super::receipts::{
     format_tool_failure_receipt_with_redaction, format_tool_receipt_with_redaction,
 };
-use super::transcript::{ingest_transcript_delta_with_author, sanitize_transcript_content};
+use super::transcript::{
+    append_uploaded_transcript, ingest_transcript_delta_with_author, sanitize_transcript_content,
+};
 use super::types::{
     CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput, PreInvocationOutput,
     StopHookInput, StopHookOutput, SystemMessageBody, SystemMessageStep,
@@ -52,6 +54,9 @@ pub(crate) fn resolve_hook_context(
     ctx: &HookContext,
     scope_override: Option<&ScopeUri>,
 ) -> ResolvedContext {
+    if let Some(ref remote) = ctx.remote {
+        return remote.resolved.clone();
+    }
     resolve_context(
         workspace_path_from_common(common),
         scope_override,
@@ -229,7 +234,15 @@ pub fn handle_stop(
         .unwrap_or("default-session");
 
     let mut ingested_any = false;
-    if let Some(ref transcript_path) = input.common.transcript_path {
+    if let Some(ref remote) = ctx.remote {
+        ingested_any = append_uploaded_transcript(
+            store,
+            &remote.transcript,
+            session_id,
+            &resolved.write_scope,
+            &resolved.author_id,
+        )? > 0;
+    } else if let Some(ref transcript_path) = input.common.transcript_path {
         if Path::new(transcript_path).exists() {
             let count = ingest_transcript_delta_with_author(
                 store,

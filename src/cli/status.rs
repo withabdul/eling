@@ -4,38 +4,26 @@ use std::path::{Path, PathBuf};
 use eling::core::config::ResolvedContext;
 use eling::core::domain::ScopeUri;
 use eling::core::error::Result;
-use eling::http::decision::DecisionConfig;
-use eling::http::embedder::EmbedderConfig;
-use eling::http::llm::LlmConfig;
+use eling::server::api::ProviderStatus;
 use eling::store::{MemoryStore, StoreStats};
 
 #[derive(Debug, Serialize)]
-struct StatusReport {
-    db_path: PathBuf,
-    db_size_bytes: u64,
-    rules_md_path: Option<PathBuf>,
-    rules_md_exists: bool,
-    space: String,
-    project: String,
-    author_id: String,
-    write_scope: ScopeUri,
-    read_scopes: Vec<ScopeUri>,
-    workspace_config_path: Option<PathBuf>,
-    providers: ProviderStatus,
-    active_scopes: StoreStats,
-    database: StoreStats,
-}
-
-#[derive(Debug, Serialize)]
-struct ProviderStatus {
-    embed_provider: String,
-    embed_model: String,
-    embed_dims: Option<usize>,
-    llm_provider: String,
-    llm_model: String,
-    decision_provider: String,
-    decision_model: String,
-    decision_pre_invocation_filter: bool,
+pub(super) struct StatusReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) server_url: Option<String>,
+    pub(super) db_path: PathBuf,
+    pub(super) db_size_bytes: u64,
+    pub(super) rules_md_path: Option<PathBuf>,
+    pub(super) rules_md_exists: bool,
+    pub(super) space: String,
+    pub(super) project: String,
+    pub(super) author_id: String,
+    pub(super) write_scope: ScopeUri,
+    pub(super) read_scopes: Vec<ScopeUri>,
+    pub(super) workspace_config_path: Option<PathBuf>,
+    pub(super) providers: ProviderStatus,
+    pub(super) active_scopes: StoreStats,
+    pub(super) database: StoreStats,
 }
 
 pub fn handle_status_command(
@@ -48,11 +36,9 @@ pub fn handle_status_command(
 ) -> Result<()> {
     let db_size_bytes = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
     let rules_md_exists = rules_md_path.is_some_and(Path::is_file);
-    let embed_cfg = EmbedderConfig::from_env(true);
-    let llm_cfg = LlmConfig::from_env();
-    let decision_cfg = DecisionConfig::from_env();
 
     let report = StatusReport {
+        server_url: None,
         db_path: db_path.to_path_buf(),
         db_size_bytes,
         rules_md_path: rules_md_path.map(Path::to_path_buf),
@@ -63,26 +49,23 @@ pub fn handle_status_command(
         write_scope: resolved.write_scope.clone(),
         read_scopes: read_scopes.to_vec(),
         workspace_config_path: resolved.workspace_config_path.clone(),
-        providers: ProviderStatus {
-            embed_provider: embed_cfg.provider,
-            embed_model: embed_cfg.model,
-            embed_dims: embed_cfg.target_dims,
-            llm_provider: llm_cfg.provider,
-            llm_model: llm_cfg.model,
-            decision_provider: decision_cfg.provider,
-            decision_model: decision_cfg.model,
-            decision_pre_invocation_filter: decision_cfg.pre_invocation_filter,
-        },
+        providers: ProviderStatus::from_env(),
         active_scopes: store.store_stats(Some(read_scopes))?,
         database: store.store_stats(None)?,
     };
+    print_status_report(&report, json)
+}
 
+pub(super) fn print_status_report(report: &StatusReport, json: bool) -> Result<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!("{}", serde_json::to_string_pretty(report)?);
         return Ok(());
     }
 
     println!("Eling Status");
+    if let Some(url) = &report.server_url {
+        println!("  Server:      {url}");
+    }
     println!(
         "  DB:          {} ({} bytes)",
         report.db_path.display(),

@@ -18,3 +18,7 @@
 - **Delta Injection**: Per-conversation tracking of previously injected memory IDs so lifecycle hooks only inject newly relevant memories and avoid prompt trajectory bloat.
 - **Sleep Consolidation**: An off-path, one-shot worker operating under a lease lock that processes unconsolidated Events, anchors relative dates to ISO-8601, extracts and folds Memory Items, repairs stale lineage, backfills embeddings, regenerates Standing Rules, and exits immediately.
 - **Unlearning (Forget)**: Complete scrubbing of matching Events, dependent Memory Items, full-text index entries, vector embeddings, and graph links so forgotten information cannot resurface in recall.
+- **Redaction**: Deterministic masking of credentials as `[REDACTED:<kind>]` before an Event or Memory Item is stored.
+- **Focused Context**: Read-time shortening of long dialogues that keeps all user turns and the most relevant assistant turns.
+- **Shared Server**: An optional `eling serve` process that owns one database and serves it over HTTP to clients that hold the same bearer token.
+- **Remote Mode**: CLI and hook operation against a Shared Server, active when `ELING_SERVER_URL` is set. The local database is not used.

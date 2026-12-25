@@ -326,3 +326,123 @@ fn tool_receipts_and_failures_redact_secrets_before_truncation() -> Result<()> {
         .contains("[REDACTED:connection_string]"));
     Ok(())
 }
+
+#[test]
+fn codex_rollout_lines_are_ingested_without_injected_context() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("rollout.jsonl");
+    let line = |role: &str, kind: &str, text: &str| {
+        serde_json::json!({
+            "timestamp": "2026-12-20T09:00:00Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": role,
+                "content": [{ "type": kind, "text": text }]
+            }
+        })
+        .to_string()
+    };
+    let lines = [
+        serde_json::json!({ "type": "session_meta", "payload": { "id": "s1" } }).to_string(),
+        line("developer", "input_text", "Sandbox instructions"),
+        line(
+            "user",
+            "input_text",
+            "<environment_context>\n</environment_context>",
+        ),
+        line("user", "input_text", "We store invoices in Postgres"),
+        line("assistant", "output_text", "Invoices now use Postgres"),
+    ];
+    std::fs::write(&path, lines.join("\n") + "\n")?;
+
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    let path = path.to_string_lossy();
+    let ingested = ingest_transcript_delta_with_author(&store, &path, "s1", &scope, "me")?;
+    assert_eq!(ingested, 2);
+    let mut contents: Vec<String> = store
+        .timeline(&scope, None, None, 10)?
+        .into_iter()
+        .map(|event| event.content_raw)
+        .collect();
+    contents.sort();
+    assert_eq!(
+        contents,
+        ["Invoices now use Postgres", "We store invoices in Postgres"]
+    );
+    Ok(())
+}
+
+#[test]
+fn codex_stop_accepts_inline_turns_once() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    let mut ctx = HookContext::new(PathBuf::from("unused.db"), None);
+    ctx.spawn_sleep = false;
+    let dispatch = HookDispatch {
+        store: &store,
+        embedder: &PanicEmbedder,
+        ctx: &ctx,
+        scope_override: Some(&scope),
+    };
+    let payload = serde_json::json!({
+        "session_id": "open-1",
+        "turns": [
+            { "role": "user", "content": "Use Drizzle for migrations", "turn_index": 4 },
+            { "role": "assistant", "content": "Drizzle migrations are ready", "turn_index": 5 }
+        ]
+    })
+    .to_string();
+    for _ in 0..2 {
+        let out = dispatch_hook(HookHarness::Codex, HookEventKind::Stop, &payload, &dispatch)?;
+        assert_eq!(out, serde_json::json!({}));
+    }
+    assert_eq!(store.timeline(&scope, None, None, 10)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn cursor_session_start_returns_standing_rules_for_the_active_scope() -> Result<()> {
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    let mut ctx = HookContext::new(PathBuf::from("unused.db"), None);
+    ctx.spawn_sleep = false;
+    let dispatch = HookDispatch {
+        store: &store,
+        embedder: &PanicEmbedder,
+        ctx: &ctx,
+        scope_override: Some(&scope),
+    };
+    let start = HookEventKind::SessionStart;
+    let empty = dispatch_hook(HookHarness::Cursor, start, "{}", &dispatch)?;
+    assert_eq!(empty, serde_json::json!({}));
+
+    let prompt = serde_json::json!({ "prompt": "Always run bun test before pushing" }).to_string();
+    dispatch_hook(
+        HookHarness::Cursor,
+        HookEventKind::PreInvocation,
+        &prompt,
+        &dispatch,
+    )?;
+    let out = dispatch_hook(HookHarness::Cursor, start, "{}", &dispatch)?;
+    let context = out["additional_context"].as_str().unwrap_or_default();
+    assert!(context.contains("run bun test before pushing"));
+    Ok(())
+}
+
+#[test]
+fn incomplete_transcript_line_is_read_after_it_is_finished() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("partial.jsonl");
+    let line = r#"{"role":"user","content":"We moved the queue to Redis"}"#;
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    let ingest =
+        || ingest_transcript_delta_with_author(&store, &path.to_string_lossy(), "p1", &scope, "me");
+    std::fs::write(&path, &line[..20])?;
+    assert_eq!(ingest()?, 0);
+    std::fs::write(&path, line)?;
+    assert_eq!(ingest()?, 1);
+    Ok(())
+}

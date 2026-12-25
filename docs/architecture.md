@@ -1,5 +1,15 @@
 # Architecture
 
+Eling saves everything word for word, extracts the useful parts later, and gives the agent only what is relevant.
+
+| Part | What it holds | Where |
+|---|---|---|
+| **Ledger (`L0`)** | Each conversation turn and verified command result, unchanged | `memory_events` table |
+| **Curated items (`L1`)** | Rules, preferences, facts, and notes that come from the ledger | `memory_items` table |
+| **Standing rules** | A short file that the agent reads in each session | `AGENTS.md` |
+
+Terms are in the [Glossary](../GLOSSARY.md).
+
 Eling is designed as a **single-binary, local-first memory engine** backed by SQLite (`WAL` + `FTS5`). It avoids both extremes of conventional AI memory systems: dumping raw chat logs into prompts (high token cost, poor rule compliance) and calling an LLM on every message write (high latency, API cost, and lossy summarization).
 
 ---
@@ -59,7 +69,26 @@ flowchart TD
 
 ---
 
-## 2. Storage Engine & SQLite Schema
+### Optional Shared Server
+
+`eling serve` puts an HTTP API in front of the same store, and the CLI and hooks become clients when `ELING_SERVER_URL` is set. The server opens one SQLite connection for each request and runs sleep in a background thread. The local mode does not use a server or a daemon. See [Shared Server & Docker](server.md).
+
+---
+
+## 2. Core Runtime Invariants
+
+Eling enforces six non-negotiable invariants across CLI, hooks, MCP, the HTTP server, and sleep workers:
+
+1. **Mandatory Scope Pre-Filtering**: Every FTS5, vector, entity-graph, timeline, and literal-grep query filters `scope_uri` in SQL **before** scoring or ranking, preventing cross-space memory leakage.
+2. **Zero-LLM Write Path**: Capturing raw turns and tool receipts (`ingest`, `Stop`, `PostToolUse`) never makes blocking LLM calls and never drops raw text.
+3. **Verifier-Gated Promotions & Anti-Poisoning**: `procedural_skill` anywhere — and `standing_rule` / `semantic_fact` in shared spaces — require `tool_verified` or `user_confirmed` verification. Prompt-injection payloads are rejected on write or quarantined during sleep with a trust penalty.
+4. **No Silent Overwrites Across Authors**: Conflicting claims are scored by Deterministic CRT (`recency + verification evidence + author domain trust`). Ties within `|Δscore| < 0.12` are preserved as `CONTESTED` and surfaced with full provenance instead of last-write-wins overwrites.
+5. **Lineage Integrity & True Unlearning**: Deleting or superseding a source event automatically repairs or removes dependent `L1` items, FTS5 rows, vectors, chunk vectors, and graph links so forgotten facts cannot resurface.
+6. **Fail-Open External Providers**: All embedding, sleep LLM, and Decisions API calls obey strict timeout budgets and degrade cleanly to local FTS5 / heuristic pipelines if a remote endpoint is offline or slow.
+
+---
+
+## 3. Storage Engine & SQLite Schema
 
 Eling opens a single SQLite database (`MemoryStore::open`, default `~/.eling/memory.db`) using the bundled SQLite engine and applies these connection settings on startup (`src/store/mod.rs`):
 
@@ -93,33 +122,40 @@ On every `MemoryStore::open`, `migrate_schema` checks existing columns via `PRAG
 
 ---
 
-## 3. Codebase Module Map
+## 4. Codebase Module Map
 
 Eling is organized into pipeline-oriented modules under `src/`:
 
 ```text
 src/
 ├── main.rs                    # Clap CLI entry point and subcommand routing
-├── cli_review.rs              # `eling review` subcommand handler (list/inspect/approve/edit/reject/resolve)
 ├── lib.rs                     # Public library crate exports
+├── cli/                       # Clap arguments, dispatch, and subcommand handlers
+│   ├── args.rs, dispatch.rs   # Command definitions and routing (local or remote)
+│   ├── memory.rs, ops.rs      # Memory commands, hooks, MCP, serve, and space setup
+│   ├── remote.rs              # Remote mode for commands and hooks
+│   ├── review.rs, redact.rs, status.rs
+│   └── embed/, integrations/, update/
 ├── core/                      # Pure domain types, config resolution, governance, chunking
 │   ├── config.rs              # Global (~/.eling/config.json) & workspace (.eling.json) context resolver
-│   ├── domain.rs              # ScopeUri, MemoryEvent, MemoryItem, RecallQuery, vector math
+│   ├── domain/                # ScopeUri, MemoryEvent, MemoryItem, RecallQuery, vector math
 │   ├── error.rs               # ElingError and Result alias
 │   ├── fast_path.rs           # EN + ID remember/forget directive parser, execution, atomic AGENTS.md sync
 │   ├── governance.rs          # Deterministic CRT, trust decay, verifier gating, anti-poisoning detector
+│   ├── redact/                # Write-path secret scanner and masking
 │   ├── similarity.rs          # Bilingual stopword tokenizer and Jaccard supersede matching
 │   └── chunking/              # Dialogue-aware splitting & FTS date token formatting
 ├── store/                     # SQLite persistence & low-level scoped search
 │   ├── mod.rs                 # MemoryStore open/init, SQLite PRAGMAs, multi-scope SQL clauses
 │   ├── schema.rs              # DDL for all 12 tables/virtual tables and forward migrations
 │   ├── events.rs              # L0 append, idempotency, timeline, recent turns, pruning
-│   ├── items.rs               # L1 CRUD, supersedes chains, contested marking, lineage repair, decay
-│   ├── curation.rs            # Manual review store ops (list, inspect, approve, edit, reject, resolve)
+│   ├── items/                 # L1 CRUD, supersedes chains, contested marking, lineage repair, decay
+│   ├── curation/              # Manual review store ops (list, inspect, approve, edit, reject, resolve)
+│   ├── redact.rs              # Scrub of secrets in stored records
 │   ├── forget.rs              # Transactional hard-scrub unlearning and orphan entity cleanup
 │   ├── trust.rs               # Per-author domain trust persistence & poisoning quarantine
 │   ├── state.rs               # Delta injection tracking, transcript cursors, PID+TTL leases
-│   ├── migrate.rs             # Read-only legacy DB importer & scope summary listing
+│   ├── migrate/               # Read-only legacy DB importer & scope summary listing
 │   └── search/                # FTS5 queries, safe query sanitizer, vector blob store/index, 1-2 hop graph
 ├── retrieval/                 # Read-path hybrid scoring & deterministic rendering
 │   ├── mod.rs                 # HybridRetriever orchestration (recall & recall_and_record_delta)
@@ -128,40 +164,40 @@ src/
 │   ├── expand.rs              # Identifier splitting, bilingual synonyms, token coverage
 │   ├── prf.rs                 # Pseudo-Relevance Feedback & semantic cluster expansion
 │   ├── temporal/              # Temporal intent parser & alignment scorer
-│   ├── scoring.rs             # Candidate hydration, scoring fusion, near-dedupe, slot packing
+│   ├── scoring/               # Candidate hydration, scoring fusion, near-dedupe, slot packing
+│   ├── focus.rs               # Dialogue-aware focused context packing
 │   └── render.rs              # Deterministic prompt blocks & bounded AGENTS.md renderer
 ├── sleep/                     # Off-path one-shot consolidation worker
-│   ├── mod.rs                 # Lease-guarded SleepConsolidator orchestrator
-│   ├── heuristic.rs           # Zero-API admission gate, ISO-8601 relative date anchoring, classifier
-│   └── curation.rs            # RSPM failure clustering/pruning, MemFolder folding, semantic dedup, decay
+│   ├── mod.rs                 # Lease-guarded SleepConsolidator entry point
+│   ├── pipeline.rs            # Batch consolidation stages
+│   ├── conflict.rs            # CRT and Decisions API conflict handling
+│   ├── backfill.rs            # Vector backfill and re-embedding
+│   ├── heuristic/             # Zero-API admission gate, ISO-8601 relative date anchoring, classifier
+│   └── curation/              # RSPM failure clustering/pruning, MemFolder folding, semantic dedup, decay
 ├── http/                      # External HTTP providers (all fail-open)
 │   ├── mod.rs                 # Shared ureq HTTP client helpers
-│   ├── embedder.rs            # Ollama, OpenAI-compatible, optional local-onnx, and Noop embedders
-│   ├── llm.rs                 # Gemini & OpenAI-compatible sleep extraction and cluster folding
+│   ├── embedder/              # Ollama, OpenAI-compatible, optional local-onnx, and Noop embedders
+│   ├── llm/                   # Gemini & OpenAI-compatible sleep extraction and cluster folding
 │   └── decision/              # System One Decisions API (heuristic, gemini, jev, generic http)
 ├── hooks/                     # Coding-agent lifecycle hooks
-│   ├── mod.rs                 # SessionStart, PreInvocation, Stop, PostToolUse handlers
-│   ├── adapter.rs             # Harness stdin/stdout normalizers (Antigravity, Codex, Cursor)
+│   ├── handlers.rs            # SessionStart, PreInvocation, Stop, PostToolUse handlers
+│   ├── hermes.rs              # Hermes turn ingestion
+│   ├── receipts.rs            # Verified command and tool failure receipts
+│   ├── adapter/               # Harness stdin/stdout normalizers (Antigravity, Codex, Cursor, Hermes)
 │   ├── transcript.rs          # Incremental JSONL transcript reader & XML wrapper sanitizer
 │   └── process.rs             # Detached one-shot sleep spawner & cross-platform PID liveness
-└── mcp/                       # Stdio JSON-RPC 2.0 MCP Server
-    ├── mod.rs                 # Protocol handler (initialize, ping, tools/list, tools/call)
+├── server/                    # Optional HTTP server (`eling serve`)
+│   ├── mod.rs                 # Listener and connection threads
+│   ├── http.rs                # HTTP parsing, timeouts, and size limits
+│   ├── routes.rs              # Authentication, routing, and endpoint handlers
+│   ├── api.rs                 # Request and response types shared with the client
+│   └── state.rs               # Token check, store access, in-process sleep
+├── remote/                    # HTTP client for remote CLI mode and hooks
+└── mcp/                       # Stdio JSON-RPC 2.0 MCP Server (deprecated)
+    ├── protocol.rs            # Protocol handler (initialize, ping, tools/list, tools/call)
     ├── tools.rs               # JSON schemas for all 8 MCP tools
-    └── review.rs              # `memory_review` tool implementation
+    └── query.rs, mutate.rs, review.rs
 ```
-
----
-
-## 4. Core Runtime Invariants
-
-Eling enforces six non-negotiable invariants across CLI, hooks, MCP, and sleep workers:
-
-1. **Mandatory Scope Pre-Filtering**: Every FTS5, vector, entity-graph, timeline, and literal-grep query filters `scope_uri` in SQL **before** scoring or ranking, preventing cross-space memory leakage.
-2. **Zero-LLM Write Path**: Capturing raw turns and tool receipts (`ingest`, `Stop`, `PostToolUse`) never makes blocking LLM calls and never drops raw text.
-3. **Verifier-Gated Promotions & Anti-Poisoning**: `procedural_skill` anywhere — and `standing_rule` / `semantic_fact` in shared spaces — require `tool_verified` or `user_confirmed` verification. Prompt-injection payloads are rejected on write or quarantined during sleep with a trust penalty.
-4. **No Silent Overwrites Across Authors**: Conflicting claims are scored by Deterministic CRT (`recency + verification evidence + author domain trust`). Ties within `|Δscore| < 0.12` are preserved as `CONTESTED` and surfaced with full provenance instead of last-write-wins overwrites.
-5. **Lineage Integrity & True Unlearning**: Deleting or superseding a source event automatically repairs or removes dependent `L1` items, FTS5 rows, vectors, chunk vectors, and graph links so forgotten facts cannot resurface.
-6. **Fail-Open External Providers**: All embedding, sleep LLM, and Decisions API calls obey strict timeout budgets and degrade cleanly to local FTS5 / heuristic pipelines if a remote endpoint is offline or slow.
 
 ---
 

@@ -15,7 +15,7 @@ By participating in this project, you agree to follow our [Code of Conduct](CODE
 
 Please keep contributions aligned with `eling`'s core guarantees:
 
-1. **Local-first & zero-LLM write path:** Verbatim writes (`L0`) must remain fast, deterministic, and independent of external LLM APIs.
+1. **Local-first & zero-LLM write path:** The local mode must work without a server. Verbatim writes (`L0`) must remain fast, deterministic, and independent of external LLM APIs.
 2. **Generalizable retrieval only:** Retrieval and sleep changes must solve general memory problems. Do not add dataset-specific rules, hardcoded benchmark patterns, or overfitting hacks.
 3. **Preserve user data:** Installers, upgrades, uninstalls, and migrations must never overwrite or delete `~/.eling/memory.db`, `~/.eling/config.json`, or customized `AGENTS.md` files unless explicitly requested (e.g., `eling forget`).
 4. **Canonical domain naming:** Follow the terminology defined in [GLOSSARY.md](GLOSSARY.md).
@@ -56,6 +56,13 @@ On Windows PowerShell:
 $tokens = $null; $errors = $null
 [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "install.ps1"), [ref]$tokens, [ref]$errors) | Out-Null
 $errors
+```
+
+If your changes touch `Dockerfile`, `docker-compose.yml`, or `src/server/`, and Docker is available:
+
+```bash
+docker build -t eling:dev .
+ELING_SERVER_TOKEN=local-check-token-0123 docker compose config --quiet
 ```
 
 ## Pull Request Workflow

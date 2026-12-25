@@ -1,5 +1,5 @@
 name: eling
-version: 0.1.0
+version: 0.2.0
 description: Local-first centralized AI memory provider backed by the eling CLI and SQLite WAL
 author: withabdul
 hooks:

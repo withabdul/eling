@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import threading
 from typing import Any, Callable
+import uuid
 
 try:
     from agent.memory_provider import MemoryProvider as _BaseMemoryProvider
@@ -195,6 +196,26 @@ class ElingMemoryProvider(_BaseMemoryProvider):
             return ""
         return ""
 
+    def on_session_switch(
+        self,
+        new_session_id: str,
+        *,
+        parent_session_id: str = "",
+        reset: bool = False,
+        rewound: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        self._wait_for_sync_thread(timeout=5.0)
+        clean_session_id = (new_session_id or "").strip()
+        if not clean_session_id:
+            return
+        with self._lock:
+            session_changed = clean_session_id != self._session_id
+            self._session_id = clean_session_id
+            if session_changed or reset:
+                self._turn_counter = 0
+                self._tool_call_counter = 0
+
     def on_session_end(self, messages: Any = None, **kwargs: Any) -> None:
         self._wait_for_sync_thread(timeout=5.0)
         if self._resolve_binary() is None:
@@ -220,14 +241,17 @@ class ElingMemoryProvider(_BaseMemoryProvider):
         if not self._is_mirror_memory_writes_enabled():
             return
         text = extract_text(content)
+        if (action or "").strip().lower() == "remove":
+            text = extract_text((metadata or {}).get("previous_content")) or text
         if not text or self._resolve_binary() is None:
             return
+        session_id = self._session_id
         self._start_background(
             lambda: mirror_memory_write(
                 action,
                 target,
                 text,
-                self._session_id,
+                session_id,
                 self._write_timeout(),
                 self._run_cli,
             ),
@@ -273,7 +297,7 @@ class ElingMemoryProvider(_BaseMemoryProvider):
             "session_id": sid,
             "cwd": self._cwd,
             "tool_name": name,
-            "call_id": f"hermes-{step_idx}",
+            "call_id": f"hermes-{uuid.uuid4().hex}",
             "step_idx": step_idx,
             "duration_ms": duration_ms,
             "args": args if isinstance(args, dict) else {},
