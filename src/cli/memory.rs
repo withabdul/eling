@@ -1,9 +1,13 @@
 use std::path::Path;
 
 use eling::core::config::ResolvedContext;
-use eling::core::domain::{ActorRole, ItemType, NewEvent, RecallQuery, VerificationStatus};
+use eling::core::domain::{
+    ActorRole, ItemType, MemoryEvent, NewEvent, RecallQuery, RecallResult, VerificationStatus,
+};
 use eling::core::error::Result;
-use eling::core::fast_path::{store_remembered_item, sync_standing_rules_file, RememberRequest};
+use eling::core::fast_path::{
+    store_remembered_item, sync_standing_rules_file, RememberOutcome, RememberRequest,
+};
 use eling::http::embedder::EmbedderConfig;
 use eling::retrieval::{
     focus_recall_result, render_focused_context_blocks, ContextFocusConfig, HybridRetriever,
@@ -73,8 +77,12 @@ pub(crate) fn handle_remember(
         },
         rules_md_path,
     )?;
+    print_remember_outcome(&outcome, json)
+}
+
+pub(super) fn print_remember_outcome(outcome: &RememberOutcome, json: bool) -> Result<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        println!("{}", serde_json::to_string_pretty(outcome)?);
     } else if outcome.kept_existing {
         println!(
             "Kept higher-ranked existing {} [id={}]: {}",
@@ -82,7 +90,7 @@ pub(crate) fn handle_remember(
             outcome.item.id,
             outcome.item.content
         );
-    } else if let Some(conflict_id) = outcome.contested_with_id {
+    } else if let Some(ref conflict_id) = outcome.contested_with_id {
         println!(
             "Stored CONTESTED {} [id={}, conflicts_with={}]: {}",
             outcome.item.item_type.as_str(),
@@ -90,7 +98,7 @@ pub(crate) fn handle_remember(
             conflict_id,
             outcome.item.content
         );
-    } else if let Some(old_id) = outcome.superseded_id {
+    } else if let Some(ref old_id) = outcome.superseded_id {
         println!(
             "Stored {} [id={}, supersedes={}]: {}",
             outcome.item.item_type.as_str(),
@@ -136,6 +144,15 @@ pub(crate) fn handle_recall(
     req.raw_slot_limit = limit.div_ceil(2);
     req.recent_turns_limit = recent;
     let result = retriever.recall(&req)?;
+    let focus_cfg = resolve_focus_config(full, max_assistant_turns, max_context_chars);
+    print_recall_result(&req.text, result, focus_cfg, json)
+}
+
+pub(super) fn resolve_focus_config(
+    full: bool,
+    max_assistant_turns: Option<usize>,
+    max_context_chars: Option<usize>,
+) -> ContextFocusConfig {
     let mut focus_cfg = ContextFocusConfig::from_env();
     if full {
         focus_cfg.enabled = false;
@@ -146,9 +163,18 @@ pub(crate) fn handle_recall(
     if let Some(chars) = max_context_chars {
         focus_cfg.max_context_chars = chars;
     }
+    focus_cfg
+}
+
+pub(super) fn print_recall_result(
+    query: &str,
+    result: RecallResult,
+    focus_cfg: ContextFocusConfig,
+    json: bool,
+) -> Result<()> {
     if json {
         let output = if focus_cfg.enabled {
-            focus_recall_result(&req.text, &result, focus_cfg)
+            focus_recall_result(query, &result, focus_cfg)
         } else {
             result
         };
@@ -156,7 +182,7 @@ pub(crate) fn handle_recall(
     } else {
         println!(
             "{}",
-            render_focused_context_blocks(&req.text, &result, true, focus_cfg)
+            render_focused_context_blocks(query, &result, true, focus_cfg)
         );
     }
     Ok(())
@@ -176,8 +202,12 @@ pub(crate) fn handle_grep(
 ) -> Result<()> {
     let scopes = resolve_read_scopes(resolved, no_merge, all_projects, read_scopes)?;
     let events = store.grep_literal_multi(&pattern, &scopes, case_sensitive, limit)?;
+    print_grep_matches(&events, json)
+}
+
+pub(super) fn print_grep_matches(events: &[MemoryEvent], json: bool) -> Result<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(&events)?);
+        println!("{}", serde_json::to_string_pretty(events)?);
     } else if events.is_empty() {
         println!("No literal memory matches found.");
     } else {

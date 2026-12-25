@@ -1,31 +1,10 @@
 # Development & Benchmarks
 
-This guide covers building Eling from source, running the test and evaluation suites, reproducing LongMemEval-S benchmarks, and understanding the CI/CD and release pipelines.
+This guide is for contributors. It starts with build and test commands, then covers the repository layout, contribution rules, releases, and benchmarks.
 
 ---
 
-## 1. Repository Layout
-
-```text
-eling/
-├── src/                      # Core Rust crate (lib + eling binary)
-├── tests/
-│   ├── common/               # Shared test helpers
-│   ├── core_tests/           # Integration tests (store, retrieval, sleep, hooks, MCP)
-│   └── eval_harness/         # 50-case LongMemEval-style eval suite + rule & temporal probes
-├── examples/
-│   └── bench_longmemeval/    # Full LongMemEval-S benchmark runner with SQLite embed cache & sharding
-├── integrations/             # Config templates for Codex CLI, Cursor, OpenCode, generic MCP
-├── plugin/                   # Antigravity plugin manifest, hooks, MCP config, and AGENTS.md template
-├── docs/                     # Project documentation and LongMemEval-S receipts
-├── .github/workflows/        # CI, LongMemEval benchmark, and cross-platform release workflows
-├── Cargo.toml                # Crate manifest (Rust 1.85+, edition 2021)
-└── GLOSSARY.md               # Canonical domain glossary
-```
-
----
-
-## 2. Building & Feature Flags
+## 1. Building & Feature Flags
 
 ### Toolchain Requirements
 
@@ -51,7 +30,7 @@ cargo clippy --all-targets -- -D warnings
 
 ---
 
-## 3. Running Tests & Evaluation Harness
+## 2. Running Tests & Evaluation Harness
 
 Run all unit tests, integration tests, and the built-in evaluation harness:
 
@@ -72,11 +51,73 @@ cargo test --test core_tests
 cargo test --test eval_harness
 ```
 
-Unit tests live alongside each pipeline module as dedicated `tests.rs` submodules (`src/core/tests.rs`, `src/store/tests.rs`, `src/retrieval/tests.rs`, `src/sleep/tests.rs`, `src/hooks/tests.rs`, `src/http/tests.rs`, `src/http/decision/tests.rs`, `src/store/search/tests.rs`, `src/core/chunking/tests.rs`, `src/retrieval/temporal/tests.rs`).
+Unit tests live next to each module in `tests.rs` files (or `tests/` directories). Server and remote client tests are in `src/server/tests.rs` and `src/remote/tests.rs`. They use a loopback port and a temporary database.
 
 ---
 
-## 4. LongMemEval-S Benchmarking (`examples/bench_longmemeval`)
+## 3. Repository Layout
+
+```text
+eling/
+├── src/                      # Core Rust crate (lib + eling binary)
+├── tests/
+│   ├── common/               # Shared test helpers
+│   ├── core_tests/           # Integration tests (store, retrieval, sleep, hooks, MCP)
+│   └── eval_harness/         # 50-case LongMemEval-style eval suite + rule & temporal probes
+├── examples/
+│   ├── bench_locomo/         # LoCoMo retrieval benchmark runner
+│   └── bench_longmemeval/    # Full LongMemEval-S benchmark runner with SQLite embed cache & sharding
+├── integrations/             # Templates for Codex CLI, Cursor, OpenCode, Hermes Agent, generic MCP
+├── plugin/                   # Antigravity plugin manifest, hooks, and AGENTS.md template
+├── skills/eling/             # Agent skill for the `eling` CLI
+├── docs/                     # Project documentation and benchmark receipts
+├── .github/workflows/        # CI, benchmark, and release workflows
+├── Dockerfile                # Image for `eling serve`
+├── docker-compose.yml        # Server template with optional embedding sidecars
+├── Cargo.toml                # Crate manifest (Rust 1.85+, edition 2021)
+└── GLOSSARY.md               # Canonical domain glossary
+```
+
+---
+
+## 4. Contributing Guidelines
+
+1. **Preserve Core Invariants**: Never weaken scope pre-filtering, verifier-gated shared writes, lineage repair on forget/supersede, or fail-open provider behavior.
+2. **Keep Modules Focused**: Split changes by pipeline responsibility rather than creating monolithic files; place unit tests in module-local `tests.rs` submodules.
+3. **Update Domain Docs**: When introducing new domain concepts, CLI flags, MCP parameters, or environment variables, update [`GLOSSARY.md`](../GLOSSARY.md) and the corresponding guide in `docs/`.
+4. **Verify Before Opening a PR**: Run `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --all-targets`.
+
+---
+
+## 5. CI/CD & Release Packaging
+
+### Continuous Integration ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml))
+
+Runs on every push to `main`/`master` and every pull request:
+- `cargo fmt --all -- --check` (Ubuntu)
+- `cargo clippy --all-targets -- -D warnings` (Ubuntu, Windows, macOS)
+- `cargo test --all-targets` (Ubuntu, Windows, macOS)
+- `cargo check --features local-onnx --all-targets` (Ubuntu)
+- Installer syntax checks and offline smoke tests for `install.sh` and `install.ps1`
+- Parse checks for the JSON, Python, and TypeScript integration templates
+- Docker image build and smoke test: `/health`, authentication, write/recall round-trip, and data persistence
+
+### Cross-Platform Releases ([`.github/workflows/release.yml`](../.github/workflows/release.yml))
+
+Tagging a commit (`git tag v0.7.0 && git push --tags`) builds optimized release binaries for 4 targets (`x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), publishes `SHA256SUMS.txt`, and uploads these archives for each target:
+1. `eling-<target>.<zip|tar.gz>`: Antigravity plugin folder (`plugin.json`, `hooks.json`, `rules/AGENTS.md`).
+2. `eling-cli-<target>.<zip|tar.gz>`: Centralized `bin/eling`, `integrations/`, `README.md`, `LICENSE`, and `NOTICE`.
+
+The same tag also publishes:
+
+- The crate to crates.io (the tag must be equal to the version in `Cargo.toml`).
+- A multi-arch image (`linux/amd64`, `linux/arm64`) to `ghcr.io/withabdul/eling` with the tags `<version>`, `<major>.<minor>`, and `latest`.
+
+The agent skill is not part of an archive. Users install it from [`skills/eling/`](../skills/eling/) with `npx skills@latest add withabdul/eling`.
+
+---
+
+## 6. LongMemEval-S Benchmarking (`examples/bench_longmemeval`)
 
 Eling ships a deterministic retrieval benchmark runner for the 500-question `longmemeval_s_cleaned.json` dataset. Latest published results and receipts live in [`docs/benchmarks/longmemeval/RESULTS.md`](benchmarks/longmemeval/RESULTS.md).
 
@@ -181,31 +222,3 @@ Trigger [`.github/workflows/e2e-benchmark.yml`](../.github/workflows/e2e-benchma
 - `OPENAI_API_KEY`: default key when `answer_provider` or `judge_provider` is `openai-compatible` (with empty custom URL)
 - `GEMINI_API_KEY`: default key when `answer_provider` or `judge_provider` is `gemini` (with empty custom URL)
 - `ELING_BENCH_ANSWER_API_KEY` / `ELING_BENCH_JUDGE_API_KEY`: optional per-role overrides that take precedence over `OPENAI_API_KEY` and `GEMINI_API_KEY`
-
----
-
-## 5. CI/CD & Release Packaging
-
-### Continuous Integration ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml))
-
-Runs on every push to `main`/`master` and every pull request:
-- `cargo fmt --all -- --check` (Ubuntu)
-- `cargo clippy --all-targets -- -D warnings` (Ubuntu, Windows, macOS)
-- `cargo test --all-targets` (Ubuntu, Windows, macOS)
-- `cargo check --features local-onnx --all-targets` (Ubuntu)
-
-### Cross-Platform Releases ([`.github/workflows/release.yml`](../.github/workflows/release.yml))
-
-Tagging a commit (`git tag v0.6.1 && git push --tags`) builds optimized release binaries for 4 targets (`x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`), publishes `SHA256SUMS.txt`, and uploads two archives per target:
-1. `eling-<target>.<zip|tar.gz>`: Antigravity plugin folder (`plugin.json`, `hooks.json`, `rules/AGENTS.md`).
-2. `eling-cli-<target>.<zip|tar.gz>`: Centralized `bin/eling`, `integrations/`, `README.md`, `LICENSE`, and `NOTICE`.
-3. Agent skill: installed directly from [`skills/eling/`](../skills/eling/) via `npx skills@latest add withabdul/eling`.
-
----
-
-## 6. Contributing Guidelines
-
-1. **Preserve Core Invariants**: Never weaken scope pre-filtering, verifier-gated shared writes, lineage repair on forget/supersede, or fail-open provider behavior.
-2. **Keep Modules Focused**: Split changes by pipeline responsibility rather than creating monolithic files; place unit tests in module-local `tests.rs` submodules.
-3. **Update Domain Docs**: When introducing new domain concepts, CLI flags, MCP parameters, or environment variables, update [`GLOSSARY.md`](../GLOSSARY.md) and the corresponding guide in `docs/`.
-4. **Verify Before Opening a PR**: Run `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --all-targets`.

@@ -29,7 +29,7 @@ Native integration for Nous Research's **Hermes Agent** using its `MemoryProvide
   - `on_memory_write()` -> optional mirror from built-in `MEMORY.md` (`mirror_memory_writes`, off by default).
   - `get_tool_schemas()` -> static across the session; empty `[]` by default (CLI + `eling` skill), or 4 fallback CLI tools (`eling_recall`, `eling_grep`, `eling_remember`, `eling_forget`) when `expose_tools` is enabled for non-shell environments.
 - **Observer hook (`post_tool_call`):** forwards tool outcomes to `eling hook --harness hermes post-tool-use` to record verified shell receipts and tool-failure clustering (`procedural_skill`).
-- **Rust adapter:** dedicated `--harness hermes` normalization and direct turn ingestion in [`src/hooks/hermes.rs`](src/hooks/hermes.rs) and [`src/hooks/adapter.rs`](src/hooks/adapter.rs).
+- **Rust adapter:** dedicated `--harness hermes` normalization and direct turn ingestion in [`src/hooks/hermes.rs`](src/hooks/hermes.rs) and [`src/hooks/adapter/mod.rs`](src/hooks/adapter/mod.rs).
 
 ---
 
@@ -64,11 +64,16 @@ Deterministic, zero-LLM, zero-extra-dependency secret redaction pass before writ
 
 ---
 
-## 5. Centralized Server Mode (`eling serve`) & Docker Packaging — Later
+## 5. Centralized Server Mode (`eling serve`) & Docker Packaging — Implemented
 
-Multi-user shared space HTTP server built on top of the local centralized `~/.eling/memory.db` schema (see [`docs/PLAN.md`](docs/PLAN.md)), paired with self-hosted Docker distribution:
+Optional multi-user shared space HTTP server on top of the centralized `memory.db` schema, with self-hosted Docker distribution. The guide is [`docs/server.md`](docs/server.md).
 
-- **HTTP Server (`eling serve`):** lightweight HTTP API exposing core operations (`/health`, `/v1/ingest`, `/v1/remember`, `/v1/recall`, `/v1/grep`, `/v1/timeline`, `/v1/status`, `/v1/sleep`) over SQLite WAL, with bearer-token auth and existing `space`, `author`, and provenance isolation.
-- **Remote CLI Client Mode:** optional `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` configuration so existing CLI commands and harness hooks can talk to a shared `eling serve` instance without changing agent workflows.
-- **Docker Packaging:** multi-stage `Dockerfile` + `.dockerignore` with a persistent `/data` volume (`ELING_DB_PATH=/data/memory.db`) and a `docker-compose.yml` template (including an optional `ollama` / `llama-server` sidecar profile for local embeddings).
-- **CI Verification & Publishing:** build and smoke-test the container in GitHub Actions (`ubuntu-latest`, verifying `eling serve` startup, `/health`, and write/recall round-trip) and publish multi-arch (`linux/amd64`, `linux/arm64`) images to GHCR on `v*` tags in [`.github/workflows/release.yml`](.github/workflows/release.yml).
+- **HTTP Server (`eling serve`, [`src/server/`](src/server/)):** `/health` plus `/v1/ingest`, `/v1/remember`, `/v1/recall`, `/v1/grep`, `/v1/forget`, `/v1/timeline`, `/v1/status`, `/v1/sleep`, `/v1/rules`, and `/v1/hook` over SQLite WAL, with bearer-token auth and the existing `space`, `author`, and provenance model.
+- **Remote CLI Client Mode ([`src/remote/`](src/remote/)):** `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` route CLI commands and harness hooks to a shared instance without changes to agent workflows. Commands that need direct database access run on the server host.
+- **Docker Packaging:** multi-stage [`Dockerfile`](Dockerfile), `.dockerignore`, persistent `/data` volume, and [`docker-compose.yml`](docker-compose.yml) with optional `ollama` and `llama-server` profiles.
+- **CI Verification & Publishing:** container build and smoke test in [`.github/workflows/ci.yml`](.github/workflows/ci.yml), and multi-arch (`linux/amd64`, `linux/arm64`) GHCR images on `v*` tags in [`.github/workflows/release.yml`](.github/workflows/release.yml).
+
+### Possible Follow-Ups (Not Planned)
+
+- Per-user tokens with per-space permissions. Today, all token holders can access every space.
+- Remote support for `review`, `conflicts`, `trust`, and `redact`.

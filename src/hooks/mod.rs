@@ -18,10 +18,13 @@ pub use handlers::{
 pub use process::{spawn_detached_sleep, system_pid_alive};
 #[cfg(test)]
 use receipts::format_tool_receipt;
+pub(crate) use transcript::read_transcript_delta;
 pub use transcript::{
     ingest_transcript_delta, ingest_transcript_delta_with_author, sanitize_transcript_content,
+    TranscriptEntry,
 };
 pub use types::{
     CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput, PreInvocationOutput,
-    StopHookInput, StopHookOutput, SystemMessageBody, SystemMessageStep, ToolCallPayload,
+    RemoteHookInput, StopHookInput, StopHookOutput, SystemMessageBody, SystemMessageStep,
+    ToolCallPayload,
 };

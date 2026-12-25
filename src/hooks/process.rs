@@ -11,6 +11,7 @@ pub fn spawn_detached_sleep(db_path: &Path, rules_md_path: Option<&Path>) -> Res
         cmd.arg("--rules-md").arg(rules_path);
     }
     cmd.arg("sleep")
+        .env_remove("ELING_SERVER_URL")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

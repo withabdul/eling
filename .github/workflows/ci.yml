@@ -58,6 +58,73 @@ jobs:
       - name: Check local-onnx feature compilation
         run: cargo check --features local-onnx --all-targets
 
+  check-integrations:
+    name: Integration Templates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Parse JSON, Python, and TypeScript templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          find integrations plugin -name '*.json' -print0 | xargs -0 -n1 python3 -m json.tool >/dev/null
+          python3 -m py_compile integrations/hermes/*.py
+          bun build integrations/opencode/eling-plugin.ts --target=bun --outdir="$RUNNER_TEMP/opencode" >/dev/null
+
+  check-docker:
+    name: Docker Image Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ELING_SERVER_TOKEN: ci-smoke-token-0123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: eling:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Validate compose file
+        run: docker compose --profile ollama --profile llama-server config --quiet
+      - name: Smoke test health, auth, write and recall, and persistence
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=http://127.0.0.1:8787
+          SCOPE='"space":"ci","project":"smoke"'
+
+          start_server() {
+            docker run -d --init --name eling-ci -p 127.0.0.1:8787:8787 \
+              -v eling-ci-data:/data -e ELING_SERVER_TOKEN eling:ci >/dev/null
+            for _ in $(seq 1 30); do
+              if curl -fsS "$BASE/health" >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            docker logs eling-ci
+            return 1
+          }
+          post() {
+            curl -fsS -X POST "$BASE$1" -H "Authorization: Bearer $ELING_SERVER_TOKEN" \
+              -H "Content-Type: application/json" -d "$2"
+          }
+
+          start_server
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/v1/recall" -d '{}')" = 401
+          post /v1/ingest "{$SCOPE,\"text\":\"Container ledger entry about release trains\"}" >/dev/null
+          post /v1/remember "{$SCOPE,\"content\":\"Always tag container releases\"}" >/dev/null
+          post /v1/recall "{$SCOPE,\"query\":\"container releases\"}" | grep -q "Always tag container releases"
+
+          docker rm -f eling-ci >/dev/null
+          start_server
+          post /v1/grep "{$SCOPE,\"pattern\":\"release trains\"}" | grep -q "release trains"
+          docker exec -e ELING_SERVER_URL="$BASE" eling-ci eling status --json >/dev/null
+          docker rm -f eling-ci >/dev/null
+
   check-install-scripts:
     name: Installer Scripts (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

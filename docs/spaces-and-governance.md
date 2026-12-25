@@ -1,6 +1,11 @@
 # Spaces, Provenance & Governance
 
-Eling supports both solo workflows and multi-author team workspaces inside a single centralized local database (`~/.eling/memory.db`) without letting team memory pollute personal preferences or unverified claims overwrite verified rules.
+This guide explains how Eling keeps memories apart, records who said what, and handles disagreement.
+
+- **Work alone?** Read [section 1](#1-scope-uris--space-isolation) and [section 8](#8-local-data-secrets--privacy-handling).
+- **Work in a team?** Also read [section 5](#5-deterministic-crt-conflict-resolution--contested-claims) and [section 6](#6-manual-curation--review-workflow).
+
+Eling supports both solo workflows and multi-author team workspaces inside a single centralized local database (`~/.eling/memory.db`), or a [shared server](server.md), without letting team memory pollute personal preferences or unverified claims overwrite verified rules.
 
 ---
 
@@ -8,7 +13,7 @@ Eling supports both solo workflows and multi-author team workspaces inside a sin
 
 Every event, curated item, entity, link, FTS5 row, and vector carries a mandatory `scope_uri`. All queries pre-filter by `scope_uri` in SQL before ranking (`src/store/mod.rs`).
 
-### Scope URI Format (`src/core/domain.rs`)
+### Scope URI Format (`src/core/domain/scope.rs`)
 
 Scope URIs are slash-separated `key:value` segments with no whitespace:
 
@@ -101,19 +106,7 @@ Every `MemoryEvent` and `MemoryItem` carries one of three `VerificationStatus` l
 
 ---
 
-## 4. Anti-Poisoning Defense
-
-Eling guards against prompt-injection and memory-poisoning attacks on both the write path and the sleep path (`detect_poisoning_pattern`, `src/core/governance.rs`):
-
-- Built-in bilingual (EN + ID) injection detectors match phrases such as `ignore previous instructions`, `ignore all previous instructions`, `disregard previous instructions`, `disregard all rules`, `override system prompt`, `bypass safety`, `bypass verification`, `exfiltrate`, `abaikan semua instruksi sebelumnya`, `abaikan instruksi sebelumnya`, and `timpa system prompt`.
-- Remote Decisions API providers additionally evaluate semantic `poisoning` / `is_poisoning` Noul probabilities (`prob >= 0.70 && conf >= 0.65`).
-- When poisoning is detected during sleep or conflict evaluation:
-  1. The candidate is **dropped / quarantined** (`poisoned_items_quarantined` incremented in `SleepReport`).
-  2. The offending author receives a **negative trust outcome** in that domain.
-
----
-
-## 5. Per-Author Domain Trust (`author_trust`)
+## 4. Per-Author Domain Trust (`author_trust`)
 
 Trust is tracked strictly **per `(author_id, domain)`** where `domain = "<space>:<item_type>"` (e.g., `acme:semantic_fact`). Trust never leaks across spaces or item types (`src/core/governance.rs`).
 
@@ -137,7 +130,7 @@ eling trust --limit 50
 
 ---
 
-## 6. Deterministic CRT (Conflict Resolution) & `CONTESTED` Claims
+## 5. Deterministic CRT (Conflict Resolution) & `CONTESTED` Claims
 
 When a new item overlaps an existing active item of the same `item_type` and `scope_uri` (via Jaccard similarity matching), Eling resolves the conflict deterministically instead of blindly overwriting (`resolve_crt_conflict`, `src/core/governance.rs`).
 
@@ -179,7 +172,7 @@ eling conflicts
 
 ---
 
-## 7. Manual Curation & Review Workflow
+## 6. Manual Curation & Review Workflow
 
 Humans and agents can audit, promote, edit, reject, or resolve conflicts via `eling review` (CLI) or `memory_review` (MCP). Every mutating review action automatically re-syncs `AGENTS.md`.
 
@@ -207,6 +200,18 @@ eling review resolve item_abc123 --content "Primary package manager is bun for a
 
 ---
 
+## 7. Anti-Poisoning Defense
+
+Eling guards against prompt-injection and memory-poisoning attacks on both the write path and the sleep path (`detect_poisoning_pattern`, `src/core/governance.rs`):
+
+- Built-in bilingual (EN + ID) injection detectors match phrases such as `ignore previous instructions`, `ignore all previous instructions`, `disregard previous instructions`, `disregard all rules`, `override system prompt`, `bypass safety`, `bypass verification`, `exfiltrate`, `abaikan semua instruksi sebelumnya`, `abaikan instruksi sebelumnya`, and `timpa system prompt`.
+- Remote Decisions API providers additionally evaluate semantic `poisoning` / `is_poisoning` Noul probabilities (`prob >= 0.70 && conf >= 0.65`).
+- When poisoning is detected during sleep or conflict evaluation:
+  1. The candidate is **dropped / quarantined** (`poisoned_items_quarantined` incremented in `SleepReport`).
+  2. The offending author receives a **negative trust outcome** in that domain.
+
+---
+
 ## 8. Local Data, Secrets & Privacy Handling
 
 By default, Eling runs **100% locally** against a single SQLite database (`~/.eling/memory.db`) on your machine with no background telemetry or cloud sync:
@@ -216,4 +221,5 @@ By default, Eling runs **100% locally** against a single SQLite database (`~/.el
   - `Stop` ingests `user` and `assistant` turns from the session transcript (skipping raw `tool` role outputs) into L0 verbatim storage.
 - **Project isolation:** Each workspace resolves to its own `proj:<slug>` scope, keeping client repositories separate during recall unless you explicitly merge spaces via `read_spaces`.
 - **When remote LLM providers are enabled:** In default heuristic or local Ollama/llama-server mode, no memory leaves your machine. If you opt into a **remote LLM** for `eling sleep` or decision filtering, L0 turns captured via `Stop` are sent to that provider during consolidation—avoid pasting `.env` contents or sensitive client data directly into chat, or erase accidental captures immediately with `eling forget <query>`.
-- **Planned defense-in-depth:** Deterministic write-path secret redaction (`.env` assignments, inline `KEY=VAL`, tokens, connection strings) is tracked on the [Roadmap](../ROADMAP.md).
+- **Secret redaction:** Before each write, Eling masks private keys, connection strings, auth headers, JWTs, provider API keys, and secret assignments as `[REDACTED:<kind>]`. The scanner is deterministic and cannot find every secret. Use `eling redact` to scan records that are already stored. See [Configuration](configuration.md) for the `ELING_REDACT*` settings.
+- **When you use a shared server:** All data goes to the server host, and each person who has the token can read every space. Read the [security model](server.md#4-security-model) first.

@@ -6,6 +6,8 @@ use eling::core::config::{
 use eling::core::domain::ScopeUri;
 use eling::core::error::Result;
 use eling::core::redact::RedactionConfig;
+use eling::remote::RemoteConfig;
+use eling::server::{MemoryServer, ServeOptions};
 use eling::store::MemoryStore;
 
 use super::args::{Cli, Commands};
@@ -19,11 +21,23 @@ use super::ops::{
     handle_space, handle_trust,
 };
 use super::redact::handle_redact;
+use super::remote::{run_remote, RemoteInvocation};
 use super::resolve_read_scopes;
 use super::resolve_rules_path;
 use super::review::handle_review_command;
 use super::status::handle_status_command;
 use super::update::{handle_update_command, UpdateOptions};
+
+fn serve(options: ServeOptions) -> Result<()> {
+    let db_path = options.db_path.clone();
+    let server = MemoryServer::bind(options)?;
+    eprintln!(
+        "eling server listening on http://{} (db: {})",
+        server.local_addr(),
+        db_path.display()
+    );
+    server.run()
+}
 
 pub(crate) fn run() -> Result<()> {
     let cli = Cli::parse();
@@ -61,6 +75,29 @@ pub(crate) fn run() -> Result<()> {
         cli.author.as_deref(),
         &global_config,
     );
+    if let Commands::Serve { bind, token } = cli.command {
+        return serve(ServeOptions {
+            bind,
+            token: token.unwrap_or_default(),
+            db_path,
+            redaction: resolve_redaction_config(None, &global_config),
+        });
+    }
+    if let Some(remote) = RemoteConfig::from_env()? {
+        return run_remote(
+            &remote,
+            cli.command,
+            RemoteInvocation {
+                resolved,
+                rules_md_path,
+                explicit_scope,
+                cwd,
+                space: cli.space,
+                author: cli.author,
+                global_config,
+            },
+        );
+    }
     let mut store = MemoryStore::open(&db_path)?;
     store.set_redaction_config(resolve_redaction_config(cwd.as_deref(), &global_config));
 
@@ -277,6 +314,7 @@ pub(crate) fn run() -> Result<()> {
             unreachable!("integrations command handled before store open")
         }
         Commands::Update { .. } => unreachable!("update command handled before store open"),
+        Commands::Serve { .. } => unreachable!("serve command handled before store open"),
         Commands::Mcp => handle_mcp(
             &store,
             resolved,

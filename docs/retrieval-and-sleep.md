@@ -1,5 +1,11 @@
 # Retrieval & Sleep Pipeline
 
+This page explains the internals of search and background cleanup. You do not need it to use Eling.
+
+- **Recall:** Eling searches in several ways, combines the scores, removes duplicates, and shows the results in time order.
+- **Sleep:** a short background job turns raw history into clean, dated, searchable items.
+- **Forget:** one database transaction removes a topic and everything that depends on it.
+
 This document explains how Eling retrieves context at query time (`src/retrieval/`) and how its off-path one-shot worker consolidates, curates, and indexes memory while idle (`src/sleep/`).
 
 ---
@@ -44,7 +50,7 @@ Each raw channel is normalized to `[0, 1]` using a blend of relative magnitude a
 - **Lexical channel**: Combines normalized FTS doc, chunk (`0.78 * max + 0.22 * top2`), and phrase scores (`0.55 * chunk + 0.33 * doc + 0.12 * phrase` for `RawEvent`), with `max` floors for SQE (`0.65 * sqe`) and literal matches (`0.75 * literal`).
 - **Entity channel**: Max-normalized to `[0, 1]`.
 
-### Stage 3: Candidate Hydration & Time-Travel (`src/retrieval/scoring.rs`)
+### Stage 3: Candidate Hydration & Time-Travel (`src/retrieval/scoring/`)
 
 - **Delta Injection Skip**: When `conversation_id` is set, already-injected record IDs (and curated items whose `source_event_ids` were all already injected) are skipped.
 - **Author Filter**: Drops records not matching `author_filter` when specified.
@@ -87,11 +93,15 @@ Each raw channel is normalized to `[0, 1]` using a blend of relative magnitude a
 4. `[RECENT RAW TURNS]` *(present when `recent_turns_limit > 0`)*
 5. `[VERIFICATION & ABSTENTION GUARDRAIL]` *(instructs the model to prefer the latest ISO-8601 timestamp, surface both sides of `CONTESTED` claims, and abstain when evidence is missing)*
 
+#### Focused Context (`src/retrieval/focus.rs`)
+
+By default, long dialogue records (`>= 1,200` characters) are shortened before rendering: all `User:` turns stay verbatim, and only the 8 most query-relevant `Assistant:` turns stay. The selection is deterministic and does not call an LLM. Other records do not change. Use `eling recall --full` or `ELING_CONTEXT_FOCUS=0` to disable it.
+
 ---
 
 ## 2. One-Shot Sleep Consolidation (`SleepConsolidator`)
 
-Eling does **not** run a persistent daemon. Instead, `SleepConsolidator::run_once` runs as an ephemeral detached process (triggered on `SessionStart` when unconsolidated tokens `> 0`, on `Stop` when unconsolidated tokens `>= ELING_SLEEP_WATERMARK_TOKENS` [default `15,000`], or manually via `eling sleep` / `memory_sleep`), completes one bounded cycle, and exits immediately.
+In local mode, Eling does **not** run a persistent daemon. (The optional [`eling serve`](server.md) process runs the same cycle in a background thread.) Instead, `SleepConsolidator::run_once` runs as an ephemeral detached process (triggered on `SessionStart` when unconsolidated tokens `> 0`, on `Stop` when unconsolidated tokens `>= ELING_SLEEP_WATERMARK_TOKENS` [default `15,000`], or manually via `eling sleep` / `memory_sleep`), completes one bounded cycle, and exits immediately.
 
 ### Concurrency Guard (PID + TTL Lease)
 

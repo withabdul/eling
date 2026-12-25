@@ -1,6 +1,6 @@
 [package]
 name = "eling"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Local-first, low-infra high-recall AI memory engine and Antigravity plugin"
@@ -41,6 +41,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 thiserror = "2.0"
+tiny_http = "0.12"
 ureq = { version = "3.6", features = ["json"] }
 uuid = { version = "1.29", features = ["v4"] }
 

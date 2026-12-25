@@ -93,3 +93,9 @@ Hooks automatically spawn detached one-shot `eling sleep` workers on `SessionSta
 | `ELING_SLEEP_SEMANTIC_DEDUP` | `false` | Enable semantic deduplication during sleep |
 | `ELING_SLEEP_LLM_FOLD` | `false` | Enable LLM-assisted episodic note folding |
 | `ELING_SLEEP_WATERMARK_TOKENS` | `15000` | Token threshold to trigger sleep on `Stop` |
+| `ELING_CONTEXT_FOCUS` | `true` | Focused context for long dialogues (`0` / `off` / `full` disables) |
+| `ELING_CONTEXT_MAX_ASSISTANT_TURNS` / `ELING_CONTEXT_MAX_CHARS` | `8` / `0` (no limit) | Focused context budgets |
+| `ELING_REDACT` | `true` | Secret masking on write |
+| `ELING_SERVER_URL` / `ELING_SERVER_TOKEN` | *(unset)* | Use a shared `eling serve` instance instead of the local database |
+
+On a shared server, all holders of the token can read and write every space, and `author` is not authenticated.

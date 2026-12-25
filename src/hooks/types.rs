@@ -2,8 +2,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
-use crate::core::config::{load_global_config, GlobalConfig};
+use crate::core::config::{load_global_config, GlobalConfig, ResolvedContext};
 use crate::http::decision::DecisionConfig;
+
+use super::transcript::TranscriptEntry;
 
 const DEFAULT_WATERMARK_TOKENS: i64 = 15_000;
 
@@ -87,6 +89,12 @@ pub struct StopHookOutput {
 }
 
 #[derive(Debug, Clone)]
+pub struct RemoteHookInput {
+    pub resolved: ResolvedContext,
+    pub transcript: Vec<TranscriptEntry>,
+}
+
+#[derive(Debug, Clone)]
 pub struct HookContext {
     pub db_path: PathBuf,
     pub rules_md_path: Option<PathBuf>,
@@ -96,6 +104,7 @@ pub struct HookContext {
     pub default_author: Option<String>,
     pub decision_filter: bool,
     pub global_config: GlobalConfig,
+    pub remote: Option<RemoteHookInput>,
 }
 
 impl HookContext {
@@ -114,6 +123,7 @@ impl HookContext {
             default_author: None,
             decision_filter,
             global_config: load_global_config(None),
+            remote: None,
         }
     }
 }

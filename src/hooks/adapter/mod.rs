@@ -1,12 +1,14 @@
 mod normalize;
 
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::core::domain::ScopeUri;
 use crate::core::error::Result;
 use crate::core::fast_path::execute_fast_path_for_author;
 use crate::http::embedder::Embedder;
+use crate::retrieval::render_standing_rules_markdown;
 use crate::store::MemoryStore;
 
 use super::hermes::dispatch_hermes;
@@ -17,12 +19,13 @@ use super::{
     StopHookInput,
 };
 
-pub(super) use normalize::{
-    first_str, join_injected_messages, normalize_common_input, normalize_post_tool_use,
-    parse_stdin_value,
-};
+pub(super) use normalize::{first_str, join_injected_messages, normalize_post_tool_use};
+pub(crate) use normalize::{normalize_common_input, parse_stdin_value};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const MAX_SESSION_RULES: usize = 150;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum HookHarness {
     Antigravity,
     Codex,
@@ -30,7 +33,8 @@ pub enum HookHarness {
     Hermes,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum HookEventKind {
     SessionStart,
     PreInvocation,
@@ -70,7 +74,8 @@ fn dispatch_antigravity(
             handle_session_start(dispatch.store, &input, dispatch.ctx)
         }
         HookEventKind::PreInvocation => {
-            let input: PreInvocationInput = parse_stdin_json(raw_stdin);
+            let mut input: PreInvocationInput = parse_stdin_json(raw_stdin);
+            input.invocation_num = input.invocation_num.map(|index| index.saturating_add(1));
             let out = handle_pre_invocation(
                 dispatch.store,
                 dispatch.embedder,
@@ -135,6 +140,10 @@ fn dispatch_codex(
                 }))
             }
         }
+        HookEventKind::Stop if payload.get("turns").is_some_and(Value::is_array) => {
+            dispatch_hermes(event, raw_stdin, dispatch)?;
+            Ok(json!({}))
+        }
         HookEventKind::Stop => {
             let input = StopHookInput {
                 common,
@@ -157,6 +166,17 @@ fn dispatch_codex(
     }
 }
 
+fn cursor_session_context(common: &CommonHookInput, dispatch: &HookDispatch<'_>) -> Result<Value> {
+    let resolved = resolve_hook_context(common, dispatch.ctx, dispatch.scope_override);
+    let rules = dispatch
+        .store
+        .list_active_standing_rules_multi(&resolved.read_scopes, MAX_SESSION_RULES)?;
+    if rules.is_empty() {
+        return Ok(json!({}));
+    }
+    Ok(json!({ "additional_context": render_standing_rules_markdown(&rules) }))
+}
+
 fn dispatch_cursor(
     event: HookEventKind,
     raw_stdin: &str,
@@ -168,7 +188,7 @@ fn dispatch_cursor(
     match event {
         HookEventKind::SessionStart => {
             handle_session_start(dispatch.store, &common, dispatch.ctx)?;
-            Ok(json!({}))
+            cursor_session_context(&common, dispatch)
         }
         HookEventKind::PreInvocation => {
             let raw_input = common.last_user_input.as_deref().unwrap_or("");

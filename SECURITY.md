@@ -6,8 +6,8 @@ Security fixes are applied to the latest minor release line:
 
 | Version | Supported |
 | ------- | --------- |
-| `0.5.x` | Yes       |
-| `< 0.5` | No        |
+| `0.7.x` | Yes       |
+| `< 0.7` | No        |
 
 ## Reporting a Vulnerability
 
@@ -37,9 +37,12 @@ In scope:
 - Local data safety and isolation in SQLite (`~/.eling/memory.db`) and space/project scoping
 - Hard-scrub completeness in `eling forget` (ensuring scrubbed records do not linger in FTS5, vectors, links, or `AGENTS.md`)
 - Installer script safety (`install.sh`, `install.ps1`) and release artifact integrity
+- `eling serve` authentication, request handling, and scope validation, and the published Docker image
+- Write-path secret redaction bypasses
 - CLI, hook adapter, and HTTP client input handling (e.g., command injection, path traversal, or accidental secret leakage)
 
 Out of scope:
 
 - Vulnerabilities in third-party LLM providers, embedding servers, or agent harnesses outside `eling`'s codebase
+- Access between spaces or author names by a holder of a valid `eling serve` token (documented trust model, see [docs/server.md](docs/server.md#4-security-model))
 - Issues requiring pre-existing local root/administrator compromise of the user's machine

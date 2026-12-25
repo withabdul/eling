@@ -1,6 +1,18 @@
 # CLI & MCP Reference
 
-Eling exposes its centralized memory engine primarily through the `eling` CLI (`src/main.rs`, `src/cli_review.rs`, `src/cli_status.rs`, `src/cli_update.rs`), paired with lifecycle hooks (`eling hook`) and the `eling` skill (`npx skills@latest add withabdul/eling`, source in [`skills/eling/SKILL.md`](../skills/eling/SKILL.md)). A legacy stdio JSON-RPC 2.0 MCP server (`eling mcp`, `src/mcp/`) remains available as a **deprecated** fallback for non-shell clients.
+Eling exposes its centralized memory engine primarily through the `eling` CLI (`src/main.rs`, `src/cli/`), paired with lifecycle hooks (`eling hook`) and the `eling` skill (`npx skills@latest add withabdul/eling`, source in [`skills/eling/SKILL.md`](../skills/eling/SKILL.md)). A legacy stdio JSON-RPC 2.0 MCP server (`eling mcp`, `src/mcp/`) remains available as a **deprecated** fallback for non-shell clients.
+
+### Find a Command
+
+| Task | Commands |
+|---|---|
+| Save | [`remember`](#eling-remember), [`ingest`](#eling-ingest) |
+| Search | [`recall`](#eling-recall), [`grep`](#eling-grep), [`timeline`](#eling-timeline) |
+| Delete or mask | [`forget`](#eling-forget), [`redact`](#eling-redact) |
+| Review and resolve conflicts | [`review`](#eling-review), [`conflicts` and `trust`](#eling-trust--eling-conflicts) |
+| Maintain | [`status`](#eling-status), [`sleep`](#eling-sleep), [`rules-sync`](#eling-rules-sync), [`migrate-db`](#eling-migrate-db), [`update`](#eling-update-alias-eling-upgrade) |
+| Set up | [`space`](#eling-space), [`embed`](#eling-embed-alias-eling-embedding), [`integrations`](#eling-integrations-alias-eling-integration), [`serve`](#eling-serve) |
+| Used by agents, not by people | [`hook`](#eling-hook), [`mcp`](#eling-mcp-deprecated) |
 
 ---
 
@@ -15,6 +27,8 @@ These global flags work **before or after** any subcommand and override environm
 | `--scope <URI>` | `ELING_SCOPE_URI` | Auto-derived `space:<space>/proj:<cwd>` | Explicit Scope URI override (disables auto Read-Merge) |
 | `--space <NAME>` | `ELING_SPACE` | `.eling.json` → `~/.eling/config.json` → `personal` | Active space namespace |
 | `--author <ID>` | `ELING_AUTHOR` | `.eling.json` → `~/.eling/config.json` → OS user → `me` | Provenance author identifier |
+
+When `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` are set, most commands use a shared server instead of the local database. See [Shared Server & Docker](server.md#command-support) for the list.
 
 ---
 
@@ -35,6 +49,7 @@ eling ingest [OPTIONS] [<TEXT> | -]
 | `--session <ID>` | `cli-session` | Session or conversation identifier |
 | `--occurred-at <ISO-8601>` | Current UTC time | Explicit event timestamp |
 | `--verified` | `false` | Marks event as `user_confirmed` instead of `unverified` |
+| `--no-redact` | `false` | Store the text without secret masking |
 | `--stdin` | `false` | Read verbatim text from `stdin` (or pass `-` as `<TEXT>`) |
 
 ### `eling remember`
@@ -50,6 +65,7 @@ eling remember [OPTIONS] [<CONTENT> | -]
 | `--item-type <TYPE>` | `standing_rule` | Item type: `standing_rule`, `preference`, or `semantic_fact` |
 | `--author <ID>` | Resolved author | Override provenance `author_id` (global flag) |
 | `--session <ID>` | `cli-session` | Session or conversation identifier |
+| `--no-redact` | `false` | Store the content without secret masking |
 | `--stdin` | `false` | Read content from `stdin` (or pass `-` as `<CONTENT>`) |
 | `--json` | `false` | Print structured `RememberOutcome` JSON (`item`, `superseded_id`, `contested_with_id`, `kept_existing`) |
 
@@ -70,6 +86,9 @@ eling recall [OPTIONS] <QUERY>
 | `--as-of <ISO-8601>` | *(none)* | Point-in-time historical recall (time-travel) |
 | `--limit <N>` | `10` | Maximum number of ranked results |
 | `--recent <N>` | `3` | Number of recent raw turns to include |
+| `--full` / `--no-focus` | `false` | Print complete dialogues instead of focused context |
+| `--max-assistant-turns <N>` | `8` (or `ELING_CONTEXT_MAX_ASSISTANT_TURNS`) | Assistant turns to keep in focused context |
+| `--max-context-chars <N>` | no limit (or `ELING_CONTEXT_MAX_CHARS`) | Character budget for focused context |
 | `--json` | `false` | Print structured `RecallResult` JSON instead of rendered prompt blocks |
 
 ### `eling grep`
@@ -95,6 +114,14 @@ Transactionally scrub matching `L0` events, dependent `L1` items (with lineage r
 
 ```bash
 eling forget <QUERY>
+```
+
+### `eling redact`
+
+Find and mask credentials that are already stored in events and items. The default is a dry-run. `--apply` changes the records in place, updates the FTS5 indexes, clears stale vectors, and syncs `AGENTS.md`.
+
+```bash
+eling redact [--dry-run | --apply] [--all-scopes] [--no-merge] [--all-projects] [--read-scope <URI|SPACE> ...] [--json]
 ```
 
 ### `eling timeline`
@@ -156,7 +183,7 @@ Supported `--item-type` values: `standing_rule`, `preference`, `semantic_fact`, 
 
 ### `eling rules-sync`
 
-Regenerate `AGENTS.md` from active standing rules and preferences (`--rules-md` or `rules/AGENTS.md`).
+Regenerate `AGENTS.md` from active standing rules and preferences (target: `--rules-md`, see [global options](#1-cli-global-options)).
 
 ```bash
 eling rules-sync
@@ -194,8 +221,52 @@ eling conflicts [--no-merge] [--all-projects] [--read-scope <URI|SPACE> ...] [--
 Lifecycle hook entry point invoked by coding-agent harnesses (reads JSON payload from `stdin`, writes harness-specific JSON response to `stdout`):
 
 ```bash
-eling hook [--harness antigravity|codex|cursor] <session-start|pre-invocation|stop|post-tool-use>
+eling hook [--harness antigravity|codex|cursor|hermes] <session-start|pre-invocation|stop|post-tool-use>
 ```
+
+### `eling embed` (alias: `eling embedding`)
+
+Configure the embedding provider in `~/.eling/config.json`. `ELING_EMBED_*` variables have priority.
+
+```bash
+eling embed install [ollama|llama-server|openai-compatible] [OPTIONS]
+eling embed status [--json]
+eling embed uninstall [--json]
+```
+
+| `install` Flag | Description |
+|---|---|
+| `--model <MODEL>` | Model name (default `embeddinggemma-2`) |
+| `--hf-model <SPEC>` | GGUF model for the `llama-server` launcher |
+| `--url <URL>` | Base URL (required for `openai-compatible`) |
+| `--api-key <KEY>` | Bearer token for the endpoint |
+| `--dims <N>` | Matryoshka dimension |
+| `--timeout-ms <MS>` | Query timeout |
+| `--no-pull` | Do not run `ollama pull` |
+| `--json` | Print structured JSON |
+
+### `eling integrations` (alias: `eling integration`)
+
+Install the embedded harness templates. See [Harness Integrations](integrations.md).
+
+```bash
+eling integrations list [--json]
+eling integrations install <hermes|antigravity|codex|cursor|opencode|all>... [--force] [--no-config] [--json]
+eling integrations uninstall <TARGET>... [--no-config] [--json]
+```
+
+- `--force` replaces existing files, including a custom `hooks.json`.
+- `--no-config` does not edit the Hermes `config.yaml`.
+
+### `eling serve`
+
+Serve the local database over HTTP for remote clients. Requires `ELING_SERVER_TOKEN` (16 characters minimum).
+
+```bash
+eling serve [--bind 127.0.0.1:8787] [--token <TOKEN>]
+```
+
+See [Shared Server & Docker](server.md) for the API, Docker setup, and security model.
 
 ### `eling update` (alias: `eling upgrade`)
 
@@ -208,7 +279,7 @@ eling update [--check] [--version <TAG>] [--force] [--json] [--repo <OWNER/REPO>
 | Flag | Default | Description |
 |---|---|---|
 | `--check` | `false` | Check for updates without downloading or replacing the binary |
-| `--version <TAG>` | `latest` | Install a specific release tag (e.g. `v0.6.1` or `0.6.1`) |
+| `--version <TAG>` | `latest` | Install a specific release tag (e.g. `v0.7.0` or `0.7.0`) |
 | `--force` | `false` | Reinstall even if already on the target version or newer |
 | `--json` | `false` | Print structured `UpdateReport` JSON |
 | `--repo <OWNER/REPO>` | `withabdul/eling` (`ELING_REPO`) | Override GitHub repository for release lookups |
@@ -227,11 +298,11 @@ eling mcp
 
 ## 3. MCP Server Reference (`eling mcp` — Deprecated)
 
-`eling mcp` serves newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` implementing MCP protocol version `2025-03-26` (`src/mcp/mod.rs`).
+`eling mcp` serves newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` implementing MCP protocol version `2025-03-26` (`src/mcp/protocol.rs`).
 
 ### Supported JSON-RPC Methods
 
-- `initialize` → returns `protocolVersion: "2025-03-26"`, `capabilities: { "tools": {} }`, `serverInfo: { "name": "eling", "version": "0.6.1" }`.
+- `initialize` → returns `protocolVersion: "2025-03-26"`, `capabilities: { "tools": {} }`, `serverInfo: { "name": "eling", "version": "0.7.0" }`.
 - `ping` → returns `{}`.
 - `tools/list` → returns all 8 tool definitions.
 - `tools/call` → executes a tool and returns `{ "content": [{ "type": "text", "text": "..." }], "isError": false|true }`.

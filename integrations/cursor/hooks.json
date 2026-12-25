@@ -1,6 +1,11 @@
 {
   "version": 1,
   "hooks": {
+    "sessionStart": [
+      {
+        "command": "eling hook --harness cursor session-start"
+      }
+    ],
     "beforeSubmitPrompt": [
       {
         "command": "eling hook --harness cursor pre-invocation"

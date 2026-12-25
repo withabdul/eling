@@ -1,0 +1,68 @@
+services:
+  eling:
+    image: ghcr.io/withabdul/eling:latest
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${ELING_PUBLISH:-127.0.0.1:8787}:8787"
+    environment:
+      ELING_SERVER_TOKEN: ${ELING_SERVER_TOKEN:?set ELING_SERVER_TOKEN to at least 16 characters}
+      ELING_EMBED_PROVIDER: ${ELING_EMBED_PROVIDER:-none}
+      ELING_EMBED_URL: ${ELING_EMBED_URL:-}
+      ELING_EMBED_MODEL: ${ELING_EMBED_MODEL:-embeddinggemma-2}
+      ELING_EMBED_TIMEOUT_MS: ${ELING_EMBED_TIMEOUT_MS:-1000}
+    volumes:
+      - eling-data:/data
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [ollama]
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  ollama-pull:
+    image: ollama/ollama:latest
+    profiles: [ollama]
+    restart: "no"
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "${ELING_EMBED_MODEL:-embeddinggemma-2}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+  llama-server:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    profiles: [llama-server]
+    restart: unless-stopped
+    environment:
+      LLAMA_CACHE: /models
+    command:
+      - -hf
+      - ${ELING_LLAMA_MODEL:-unsloth/embeddinggemma-2-GGUF:UD-Q4_K_XL}
+      - --no-mmproj
+      - --embeddings
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - -c
+      - "8192"
+      - -b
+      - "8192"
+      - -ub
+      - "8192"
+    volumes:
+      - llama-models:/models
+
+volumes:
+  eling-data:
+  ollama-models:
+  llama-models:

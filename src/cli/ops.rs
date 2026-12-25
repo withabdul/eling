@@ -101,32 +101,41 @@ pub(crate) fn handle_space(
             name,
             project,
             read_spaces,
-        } => {
-            let target_dir = cwd.unwrap_or_else(|| PathBuf::from("."));
-            let space_slug = sanitize_slug(&name, DEFAULT_SPACE);
-            let mut final_read_spaces: Vec<String> = read_spaces
-                .into_iter()
-                .map(|s| sanitize_slug(&s, DEFAULT_SPACE))
-                .collect();
-            if final_read_spaces.is_empty() && space_slug != DEFAULT_SPACE {
-                final_read_spaces.push(space_slug.clone());
-                final_read_spaces.push(DEFAULT_SPACE.to_string());
-            }
-            let config = WorkspaceConfig {
-                space: Some(space_slug),
-                project: project.map(|p| sanitize_slug(&p, "default")),
-                read_spaces: final_read_spaces,
-                author: author.map(|a| sanitize_slug(a, "me")),
-                redaction: None,
-            };
-            let written = write_workspace_config(&target_dir, &config)?;
-            let payload = serde_json::json!({
-                "path": written,
-                "config": config,
-            });
-            println!("{}", serde_json::to_string_pretty(&payload)?);
-        }
+        } => init_space(cwd, author, &name, project, read_spaces)?,
     }
+    Ok(())
+}
+
+pub(super) fn init_space(
+    cwd: Option<PathBuf>,
+    author: Option<&str>,
+    name: &str,
+    project: Option<String>,
+    read_spaces: Vec<String>,
+) -> Result<()> {
+    let target_dir = cwd.unwrap_or_else(|| PathBuf::from("."));
+    let space_slug = sanitize_slug(name, DEFAULT_SPACE);
+    let mut final_read_spaces: Vec<String> = read_spaces
+        .into_iter()
+        .map(|s| sanitize_slug(&s, DEFAULT_SPACE))
+        .collect();
+    if final_read_spaces.is_empty() && space_slug != DEFAULT_SPACE {
+        final_read_spaces.push(space_slug.clone());
+        final_read_spaces.push(DEFAULT_SPACE.to_string());
+    }
+    let config = WorkspaceConfig {
+        space: Some(space_slug),
+        project: project.map(|p| sanitize_slug(&p, "default")),
+        read_spaces: final_read_spaces,
+        author: author.map(|a| sanitize_slug(a, "me")),
+        redaction: None,
+    };
+    let written = write_workspace_config(&target_dir, &config)?;
+    let payload = serde_json::json!({
+        "path": written,
+        "config": config,
+    });
+    println!("{}", serde_json::to_string_pretty(&payload)?);
     Ok(())
 }
 
@@ -162,10 +171,7 @@ pub(crate) fn handle_hook(
     harness: HookHarness,
     event: HookEventKind,
 ) -> Result<()> {
-    let mut stdin_buf = String::new();
-    io::stdin().read_to_string(&mut stdin_buf)?;
-    let trimmed = stdin_buf.trim_start_matches('\u{feff}').trim();
-    let raw = if trimmed.is_empty() { "{}" } else { trimmed };
+    let raw = read_hook_payload()?;
     let mut ctx = HookContext::new(db_path, rules_md_path);
     ctx.default_space = default_space;
     ctx.default_author = default_author;
@@ -177,9 +183,16 @@ pub(crate) fn handle_hook(
         ctx: &ctx,
         scope_override,
     };
-    let out = dispatch_hook(harness, event, raw, &dispatch)?;
+    let out = dispatch_hook(harness, event, &raw, &dispatch)?;
     println!("{}", serde_json::to_string(&out)?);
     Ok(())
+}
+
+pub(super) fn read_hook_payload() -> Result<String> {
+    let mut stdin_buf = String::new();
+    io::stdin().read_to_string(&mut stdin_buf)?;
+    let trimmed = stdin_buf.trim_start_matches('\u{feff}').trim();
+    Ok(if trimmed.is_empty() { "{}" } else { trimmed }.to_string())
 }
 
 pub(crate) fn handle_mcp(
