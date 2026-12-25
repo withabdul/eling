@@ -1,31 +1,30 @@
 pub mod api;
+mod http;
 mod routes;
 mod state;
 
 #[cfg(test)]
 mod tests;
 
-use std::io::Read;
+use std::net::{TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use tiny_http::{Header, Request, Response, Server};
-
 use crate::core::error::{ElingError, Result};
 use crate::core::redact::RedactionConfig;
 
-use routes::{handle_request, ApiError, ApiResponse};
+use http::Connection;
+use routes::{handle_request, ApiError};
 use state::ServerState;
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:8787";
 pub const MIN_TOKEN_CHARS: usize = 16;
-pub const MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
 
-const MIN_WORKERS: usize = 4;
-const MAX_WORKERS: usize = 16;
+const MAX_CONNECTIONS: usize = 64;
 
 pub struct ServeOptions {
     pub bind: String,
@@ -35,7 +34,7 @@ pub struct ServeOptions {
 }
 
 pub struct MemoryServer {
-    listener: Arc<Server>,
+    listener: TcpListener,
     state: Arc<ServerState>,
 }
 
@@ -48,117 +47,86 @@ impl MemoryServer {
             )));
         }
         let state = ServerState::new(options.db_path, token, options.redaction)?;
-        let listener = Server::http(options.bind.as_str()).map_err(|err| {
+        let listener = TcpListener::bind(options.bind.as_str()).map_err(|err| {
             ElingError::Http(format!("failed to listen on {}: {err}", options.bind))
         })?;
         Ok(Self {
-            listener: Arc::new(listener),
+            listener,
             state: Arc::new(state),
         })
     }
 
     pub fn local_addr(&self) -> String {
         self.listener
-            .server_addr()
-            .to_ip()
+            .local_addr()
             .map(|addr| addr.to_string())
             .unwrap_or_default()
     }
 
     pub fn run(self) -> Result<()> {
-        let mut workers = Vec::new();
-        for index in 0..worker_count() {
-            let listener = Arc::clone(&self.listener);
-            let state = Arc::clone(&self.state);
-            let worker = thread::Builder::new()
-                .name(format!("eling-http-{index}"))
-                .spawn(move || worker_loop(&listener, &state))?;
-            workers.push(worker);
-        }
-        for worker in workers {
-            if worker.join().is_err() {
-                return Err(ElingError::Http("server worker stopped".to_string()));
-            }
-        }
-        Ok(())
-    }
-}
-
-fn worker_count() -> usize {
-    thread::available_parallelism()
-        .map_or(MIN_WORKERS, usize::from)
-        .clamp(MIN_WORKERS, MAX_WORKERS)
-}
-
-fn worker_loop(listener: &Server, state: &Arc<ServerState>) {
-    loop {
-        match listener.recv() {
-            Ok(request) => serve_request(state, request),
-            Err(err) => {
-                eprintln!("eling warning: failed to accept request: {err}");
-                thread::sleep(Duration::from_millis(100));
+        let active = Arc::new(AtomicUsize::new(0));
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => accept_connection(&self.state, &active, stream),
+                Err(err) => {
+                    eprintln!("eling warning: failed to accept connection: {err}");
+                    thread::sleep(Duration::from_millis(100));
+                }
             }
         }
     }
 }
 
-fn serve_request(state: &Arc<ServerState>, mut request: Request) {
-    let method = request.method().as_str().to_string();
-    let path = request
-        .url()
-        .split('?')
-        .next()
-        .unwrap_or_default()
-        .to_string();
-    let authorization = request
-        .headers()
-        .iter()
-        .find(|header| header.field.equiv("Authorization"))
-        .map(|header| header.value.as_str().to_string());
+struct ConnectionSlot(Arc<AtomicUsize>);
 
+impl ConnectionSlot {
+    fn acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+        let slot = Self(Arc::clone(active));
+        (active.fetch_add(1, Ordering::SeqCst) < MAX_CONNECTIONS).then_some(slot)
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn accept_connection(state: &Arc<ServerState>, active: &Arc<AtomicUsize>, stream: TcpStream) {
+    let Some(slot) = ConnectionSlot::acquire(active) else {
+        eprintln!("eling warning: connection limit reached; connection closed");
+        return;
+    };
+    let state = Arc::clone(state);
+    let spawned = thread::Builder::new()
+        .name("eling-http".to_string())
+        .spawn(move || {
+            let _slot = slot;
+            if let Err(err) = serve_connection(&state, stream) {
+                eprintln!("eling warning: connection failed: {err}");
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("eling warning: failed to start connection thread: {err}");
+    }
+}
+
+fn serve_connection(state: &Arc<ServerState>, stream: TcpStream) -> std::io::Result<()> {
+    let mut connection = Connection::new(stream)?;
+    let head = match connection.read_head() {
+        Ok(Some(head)) => head,
+        Ok(None) => return Ok(()),
+        Err(err) => return connection.respond(&err.into_response(), true),
+    };
     let handled = catch_unwind(AssertUnwindSafe(|| {
-        handle_request(state, &method, &path, authorization.as_deref(), || {
-            read_body(&mut request)
-        })
+        handle_request(
+            state,
+            &head.method,
+            &head.path,
+            head.authorization.as_deref(),
+            || connection.read_body(&head),
+        )
     }));
     let response = handled.unwrap_or_else(|_| ApiError::internal().into_response());
-    if let Err(err) = send_response(request, response) {
-        eprintln!("eling warning: failed to send response for {method} {path}: {err}");
-    }
-}
-
-fn read_body(request: &mut Request) -> std::result::Result<Vec<u8>, ApiError> {
-    if request
-        .body_length()
-        .is_some_and(|length| length as u64 > MAX_BODY_BYTES)
-    {
-        return Err(ApiError::payload_too_large());
-    }
-    let mut body = Vec::new();
-    request
-        .as_reader()
-        .take(MAX_BODY_BYTES + 1)
-        .read_to_end(&mut body)
-        .map_err(|err| ApiError::bad_request(format!("failed to read body: {err}")))?;
-    if body.len() as u64 > MAX_BODY_BYTES {
-        return Err(ApiError::payload_too_large());
-    }
-    Ok(body)
-}
-
-fn send_response(request: Request, api: ApiResponse) -> std::io::Result<()> {
-    let mut response = Response::from_string(api.body.to_string()).with_status_code(api.status);
-    let mut headers = vec![
-        ("Content-Type", "application/json"),
-        ("Cache-Control", "no-store"),
-    ];
-    if api.status == 401 {
-        headers.push(("WWW-Authenticate", "Bearer"));
-    }
-    for (name, value) in headers {
-        if let Ok(header) = Header::from_bytes(name, value) {
-            response.add_header(header);
-        }
-    }
-    request.respond(response)
+    connection.respond(&response, head.method != "HEAD")
 }

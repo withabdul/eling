@@ -169,7 +169,7 @@ eling embed status [--json]
 eling embed uninstall [--json]
 ```
 
-After a change of model or dims, run `eling sleep --reembed`.
+After a change of model or dims, run `eling sleep --reembed`. `eling embed` changes only the local machine. For a shared server, change the settings on the server host and restart `eling serve` first.
 
 ### `eling integrations` (alias `integration`)
 
@@ -180,6 +180,7 @@ eling integrations uninstall <TARGET>... [--no-config] [--json]
 ```
 
 - `--force`: replace existing files, including a custom `hooks.json`. Ask the user first.
+- Hermes, Antigravity, and OpenCode installs replace their Eling files without `--force`. Ask the user first if they customized these files.
 - `--no-config`: do not edit the Hermes `config.yaml`.
 
 ### `eling update` (alias `upgrade`)

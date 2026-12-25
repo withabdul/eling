@@ -44,7 +44,7 @@ eling status
 - Remote mode is active when `ELING_SERVER_URL` is set. It has priority over `--db` and `ELING_DB_PATH`.
 - `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` are environment variables only. `config.json` and `.eling.json` do not accept them.
 - The client still resolves `space`, `project`, `author`, and Read-Merge scopes from flags, `.eling.json`, and `~/.eling/config.json`.
-- Existing data does not move. To move it, copy the database to the server host and run `eling migrate-db <file>` there with `ELING_SERVER_URL` unset.
+- Existing data does not move. To move it, make a consistent backup with `sqlite3 ~/.eling/memory.db ".backup eling-backup.db"`. Do not copy only `memory.db` while Eling is in use, because recent data can still be in the WAL file. Copy the backup to the server host and run `eling migrate-db <file>` there with `ELING_SERVER_URL` unset.
 
 ### Command Support
 
@@ -60,10 +60,10 @@ Request timeouts are 120 seconds for commands, 600 seconds for `sleep`, and 4 se
 ### Hooks in Remote Mode
 
 - Hook templates do not change. `eling hook` sends the payload to `/v1/hook`.
-- On `stop`, the client reads the local transcript and uploads only new turns, in batches of up to 4 MiB. It keeps the read position in `~/.eling/remote-state.db`.
+- On `stop`, the client reads the local transcript and uploads only new turns, in batches of approximately 4 MiB of text (one larger turn goes alone). When a large upload takes too long, the next `stop` continues it. It keeps the read position in `~/.eling/remote-state.db`.
 - On `session-start` and `pre-invocation`, the client writes the standing rules that the server returns to the local `AGENTS.md`.
 - If the server is not available, hooks fail open: the agent continues, and Eling writes a warning to `stderr`. The Hermes adapter returns the error to the plugin.
-- The server runs sleep consolidation in its own process. Clients do not start sleep workers.
+- The server runs sleep consolidation in a background thread. Clients do not start sleep workers.
 
 ---
 
@@ -114,17 +114,18 @@ Use a local Docker volume for `/data`. SQLite WAL does not work correctly on net
 ## 4. Security Model
 
 - **One shared token.** Each person who has the token can read, write, and forget memory in **every** space, including `personal`. Give the token only to people who trust each other. To separate groups, run separate servers.
-- **Use unique personal spaces.** On a shared server, all clients that use the default `personal` space share it. Set `default_space` in `~/.eling/config.json` to a unique name, for example `abdul`. Eling adds `personal` to the read scopes of a non-personal space by default, so also set `read_spaces` in `.eling.json`.
+- **Use unique personal spaces.** On a shared server, all clients that use the default `personal` space share it. Set `default_space` in `~/.eling/config.json` to a unique name, for example `abdul`. A `space` in `.eling.json` has priority over it. Eling adds `personal` to the read scopes of a non-personal space by default, so also set `read_spaces` in `.eling.json`. Check the result with `eling space show`.
 - **Authors are not authenticated.** The client declares `author`. Use it as provenance, not as proof of identity.
-- **No TLS.** `eling serve` speaks plain HTTP. For access from other machines, use a TLS reverse proxy, a VPN, or an SSH tunnel.
+- **No TLS.** `eling serve` speaks plain HTTP, and the client sends the token without encryption to an `http://` URL. For access from other machines, use a TLS reverse proxy, a VPN, or an SSH tunnel.
 - **Redaction runs on the server**, before storage. Secrets still travel from the client to the server.
+- **Connection limits.** The server accepts 64 connections at a time, and slow requests time out. This is not full protection against denial of service, so do not expose the port to the internet without a reverse proxy.
 - `/health` is the only endpoint without authentication. It returns the status and the version.
 
 ---
 
 ## 5. HTTP API
 
-All `/v1/*` endpoints need `Authorization: Bearer <token>`. Requests and responses are JSON. The maximum request body is 32 MiB, and `limit` values are capped at 1,000.
+All `/v1/*` endpoints need `Authorization: Bearer <token>`. Requests and responses are JSON. Requests need a `Content-Length` header (chunked bodies are not accepted). The maximum request body is 32 MiB, and `limit` values are capped at 1,000.
 
 ### Common Scope Fields
 
@@ -171,6 +172,7 @@ Errors have the form `{ "error": "message" }`.
 | `400` | Invalid JSON, field, or scope |
 | `401` | Missing or incorrect token |
 | `404` / `405` | Unknown endpoint or incorrect method |
+| `408` / `411` / `431` | Request too slow, no `Content-Length`, or headers too large |
 | `413` | Request body larger than 32 MiB |
 | `500` | Internal error. Details are in the server `stderr` |
 

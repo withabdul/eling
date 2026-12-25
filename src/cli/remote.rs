@@ -52,10 +52,7 @@ impl RemoteInvocation {
         Ok(ScopeSelector::from_resolved(&self.resolved, &scopes))
     }
 
-    fn sync_rules(&self, client: &RemoteClient) -> Result<()> {
-        let Some(path) = self.rules_md_path.as_deref() else {
-            return Ok(());
-        };
+    fn sync_rules(&self, client: &RemoteClient, path: &Path) -> Result<()> {
         let response: RulesResponse = client.post(
             "/v1/rules",
             &ScopeRequest {
@@ -65,9 +62,16 @@ impl RemoteInvocation {
         write_rules_file(path, &response.markdown)
     }
 
-    fn sync_rules_or_warn(&self, client: &RemoteClient) {
-        if let Err(err) = self.sync_rules(client) {
-            eprintln!("eling warning: failed to sync standing rules: {err}");
+    fn sync_rules_or_warn(&self, client: &RemoteClient) -> bool {
+        let Some(path) = self.rules_md_path.as_deref() else {
+            return false;
+        };
+        match self.sync_rules(client, path) {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("eling warning: failed to sync standing rules: {err}");
+                false
+            }
         }
     }
 }
@@ -222,7 +226,7 @@ pub(crate) fn run_remote(
             llm_fold,
             json,
         } => {
-            let report: SleepReport = RemoteClient::new(config, SLEEP_TIMEOUT).post(
+            let mut report: SleepReport = RemoteClient::new(config, SLEEP_TIMEOUT).post(
                 "/v1/sleep",
                 &SleepRequest {
                     scope: invocation.write_selector(),
@@ -232,13 +236,17 @@ pub(crate) fn run_remote(
                     llm_fold,
                 },
             )?;
-            invocation.sync_rules_or_warn(&client);
+            report.rules_synced = invocation.sync_rules_or_warn(&client);
             if json {
                 println!("{}", serde_json::to_string(&report)?);
             }
             Ok(())
         }
-        Commands::RulesSync => invocation.sync_rules(&client),
+        Commands::RulesSync => {
+            let fallback = Path::new("rules/AGENTS.md");
+            let target = invocation.rules_md_path.as_deref().unwrap_or(fallback);
+            invocation.sync_rules(&client, target)
+        }
         Commands::Hook { harness, event } => {
             let output = remote_hook(config, invocation, harness.into(), event.into())?;
             println!("{}", serde_json::to_string(&output)?);

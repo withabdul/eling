@@ -27,8 +27,16 @@ pub fn ingest_transcript_delta_with_author(
     let Some(delta) = read_transcript_delta(transcript_path, cursor)? else {
         return Ok(0);
     };
-    let ingested =
-        append_transcript_entries(store, &delta.entries, session_id, scope_uri, user_author_id);
+    let mut ingested = 0;
+    for entry in &delta.entries {
+        match append_transcript_entry(store, entry, session_id, scope_uri, user_author_id) {
+            Ok(()) => ingested += 1,
+            Err(err) => eprintln!(
+                "eling warning: failed to ingest transcript entry at offset {}: {err}",
+                entry.offset
+            ),
+        }
+    }
     store.set_transcript_cursor(transcript_path, delta.next_cursor)?;
     Ok(ingested)
 }
@@ -69,6 +77,7 @@ pub(crate) fn read_transcript_delta(
 
     let last_newline = match buf.iter().rposition(|&b| b == b'\n') {
         Some(pos) => pos + 1,
+        None if serde_json::from_slice::<Value>(&buf).is_err() => return Ok(None),
         None => buf.len(),
     };
 
@@ -98,45 +107,45 @@ pub(crate) fn read_transcript_delta(
     }))
 }
 
-pub(crate) fn append_transcript_entries(
+pub(crate) fn append_uploaded_transcript(
     store: &MemoryStore,
     entries: &[TranscriptEntry],
     session_id: &str,
     scope_uri: &ScopeUri,
     user_author_id: &str,
-) -> usize {
-    let resolved_user_author = if user_author_id.trim().is_empty() {
-        "me"
-    } else {
-        user_author_id.trim()
-    };
-
+) -> Result<usize> {
     let mut ingested = 0;
     for entry in entries {
-        let author_id = match entry.actor_role {
-            ActorRole::User => resolved_user_author.to_string(),
-            other => other.as_str().to_string(),
-        };
-        match store.append_event(NewEvent {
-            session_id: session_id.to_string(),
-            scope_uri: scope_uri.clone(),
-            author_id,
-            actor_role: entry.actor_role,
-            content_raw: entry.content.clone(),
-            occurred_at: entry.occurred_at.clone(),
-            verification_status: VerificationStatus::Unverified,
-            idempotency_key: Some(format!("{session_id}:offset:{}", entry.offset)),
-        }) {
-            Ok(_) => ingested += 1,
-            Err(err) => {
-                eprintln!(
-                    "eling warning: failed to ingest transcript entry at offset {}: {err}",
-                    entry.offset
-                );
-            }
+        if !entry.content.trim().is_empty() {
+            append_transcript_entry(store, entry, session_id, scope_uri, user_author_id)?;
+            ingested += 1;
         }
     }
-    ingested
+    Ok(ingested)
+}
+
+fn append_transcript_entry(
+    store: &MemoryStore,
+    entry: &TranscriptEntry,
+    session_id: &str,
+    scope_uri: &ScopeUri,
+    user_author_id: &str,
+) -> Result<()> {
+    let author_id = match entry.actor_role {
+        ActorRole::User => user_author_id.trim(),
+        other => other.as_str(),
+    };
+    store.append_event(NewEvent {
+        session_id: session_id.to_string(),
+        scope_uri: scope_uri.clone(),
+        author_id: author_id.to_string(),
+        actor_role: entry.actor_role,
+        content_raw: entry.content.clone(),
+        occurred_at: entry.occurred_at.clone(),
+        verification_status: VerificationStatus::Unverified,
+        idempotency_key: Some(format!("{session_id}:offset:{}", entry.offset)),
+    })?;
+    Ok(())
 }
 
 fn extract_transcript_entry(line: &str) -> Option<(ActorRole, String, Option<String>)> {

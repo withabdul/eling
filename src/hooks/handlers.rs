@@ -18,7 +18,7 @@ use super::receipts::{
     format_tool_failure_receipt_with_redaction, format_tool_receipt_with_redaction,
 };
 use super::transcript::{
-    append_transcript_entries, ingest_transcript_delta_with_author, sanitize_transcript_content,
+    append_uploaded_transcript, ingest_transcript_delta_with_author, sanitize_transcript_content,
 };
 use super::types::{
     CommonHookInput, HookContext, PostToolUseInput, PreInvocationInput, PreInvocationOutput,
@@ -235,13 +235,13 @@ pub fn handle_stop(
 
     let mut ingested_any = false;
     if let Some(ref remote) = ctx.remote {
-        ingested_any = append_transcript_entries(
+        ingested_any = append_uploaded_transcript(
             store,
             &remote.transcript,
             session_id,
             &resolved.write_scope,
             &resolved.author_id,
-        ) > 0;
+        )? > 0;
     } else if let Some(ref transcript_path) = input.common.transcript_path {
         if Path::new(transcript_path).exists() {
             let count = ingest_transcript_delta_with_author(

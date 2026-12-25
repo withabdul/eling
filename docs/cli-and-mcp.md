@@ -49,7 +49,7 @@ eling ingest [OPTIONS] [<TEXT> | -]
 | `--session <ID>` | `cli-session` | Session or conversation identifier |
 | `--occurred-at <ISO-8601>` | Current UTC time | Explicit event timestamp |
 | `--verified` | `false` | Marks event as `user_confirmed` instead of `unverified` |
-| `--no-redact` | `false` | Store the text without secret masking |
+| `--no-redact` | `false` | Store the text without secret masking (local mode only) |
 | `--stdin` | `false` | Read verbatim text from `stdin` (or pass `-` as `<TEXT>`) |
 
 ### `eling remember`
@@ -65,7 +65,7 @@ eling remember [OPTIONS] [<CONTENT> | -]
 | `--item-type <TYPE>` | `standing_rule` | Item type: `standing_rule`, `preference`, or `semantic_fact` |
 | `--author <ID>` | Resolved author | Override provenance `author_id` (global flag) |
 | `--session <ID>` | `cli-session` | Session or conversation identifier |
-| `--no-redact` | `false` | Store the content without secret masking |
+| `--no-redact` | `false` | Store the content without secret masking (local mode only) |
 | `--stdin` | `false` | Read content from `stdin` (or pass `-` as `<CONTENT>`) |
 | `--json` | `false` | Print structured `RememberOutcome` JSON (`item`, `superseded_id`, `contested_with_id`, `kept_existing`) |
 

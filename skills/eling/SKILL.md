@@ -40,7 +40,7 @@ Use the CLI rather than `eling mcp` (the MCP server is deprecated in favor of CL
 | Find or mask credentials already stored in memory | `eling redact` | Dry-run by default; `--apply` masks secrets in place and keeps the rest of the record. |
 | Turn semantic embeddings on or off | `eling embed` | Installs, inspects, or removes the embedding provider in `~/.eling/config.json`. |
 | Wire hooks into a coding agent | `eling integrations` | Lists, installs, or uninstalls templates for Hermes, Antigravity, Codex, Cursor, and OpenCode. |
-| Update the CLI binary | `eling update` | Installs a SHA-256 verified release in place (`--check` only reports). |
+| Update the CLI binary | `eling update` | Installs a release in place and verifies SHA-256 when the release has checksums (`--check` only reports). |
 | Share one database between machines | `eling serve` | Runs the optional HTTP server; clients set `ELING_SERVER_URL` and `ELING_SERVER_TOKEN`. |
 
 ## Daily Examples
@@ -72,7 +72,7 @@ Eling masks detected credentials (`[REDACTED:<kind>]`) before it stores text. Do
 
 ## Shared Server Mode
 
-When `ELING_SERVER_URL` is set, the CLI and hooks use a shared `eling serve` instance and the local `memory.db` is not used. `eling status` then shows `server_url`. The commands `review`, `conflicts`, `trust`, `redact`, `migrate-db`, and `space list` return an error in this mode: tell the user to run them on the server host. Other people can read what you store there, so write to the correct space.
+When `ELING_SERVER_URL` is set, the CLI and hooks use a shared `eling serve` instance and the local `memory.db` is not used. `eling status` then shows `server_url`. The commands `review`, `conflicts`, `trust`, `redact`, `migrate-db`, and `space list` return an error in this mode: tell the user to run them on the server host with `ELING_SERVER_URL` unset. Other people can read what you store there, so write to the correct space.
 
 ## Evidence Discipline
 

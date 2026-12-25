@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/withabdul/eling/main/install.sh | s
 irm https://raw.githubusercontent.com/withabdul/eling/main/install.ps1 | iex
 ```
 
-This installs the `eling` command in `~/.eling/bin/` and adds it to your `PATH`. Run it again to upgrade. It does not change your saved memory. Open a new terminal, then check the installation:
+This installs the `eling` command in `~/.eling/bin/` and adds it to your `PATH`. Run it again to upgrade. It does not change your saved memory. If you used Codex with `v0.6.1` or earlier, also [update the Codex hooks](docs/integrations.md#3-codex-cli). Open a new terminal, then check the installation:
 
 ```bash
 eling --version
@@ -216,6 +216,8 @@ Run a server on one machine:
 export ELING_SERVER_TOKEN="$(openssl rand -hex 32)"
 eling serve                         # or: docker compose up -d --build
 ```
+
+By default, the server listens on `127.0.0.1:8787` only. To reach it from other machines, use a TLS proxy, a VPN, or an SSH tunnel, or change `ELING_SERVER_BIND` (`ELING_PUBLISH` for Docker).
 
 Then set `ELING_SERVER_URL` and the same `ELING_SERVER_TOKEN` on each client. The CLI and hooks use the server automatically.
 

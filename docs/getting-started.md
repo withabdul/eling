@@ -151,7 +151,7 @@ Install the skill, so that the agent knows how to use the `eling` command:
 npx skills@latest add withabdul/eling
 ```
 
-Restart your agent. In Codex CLI, also open `/hooks` and approve the Eling hooks. See [Harness Integrations](integrations.md) for each agent.
+Restart your agent. In Codex CLI, also open `/hooks` and approve the Eling hooks. If you used Codex with `v0.6.1` or earlier, first [update the old hooks](integrations.md#3-codex-cli), because the install command does not replace them. See [Harness Integrations](integrations.md) for each agent.
 
 ---
 

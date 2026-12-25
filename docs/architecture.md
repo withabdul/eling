@@ -71,7 +71,7 @@ flowchart TD
 
 ### Optional Shared Server
 
-`eling serve` puts an HTTP API in front of the same store, and the CLI and hooks become clients when `ELING_SERVER_URL` is set. The server opens one SQLite connection for each request and runs sleep in its own process. The local mode does not use a server or a daemon. See [Shared Server & Docker](server.md).
+`eling serve` puts an HTTP API in front of the same store, and the CLI and hooks become clients when `ELING_SERVER_URL` is set. The server opens one SQLite connection for each request and runs sleep in a background thread. The local mode does not use a server or a daemon. See [Shared Server & Docker](server.md).
 
 ---
 
@@ -187,7 +187,8 @@ src/
 │   ├── transcript.rs          # Incremental JSONL transcript reader & XML wrapper sanitizer
 │   └── process.rs             # Detached one-shot sleep spawner & cross-platform PID liveness
 ├── server/                    # Optional HTTP server (`eling serve`)
-│   ├── mod.rs                 # Listener, worker threads, body limits
+│   ├── mod.rs                 # Listener and connection threads
+│   ├── http.rs                # HTTP parsing, timeouts, and size limits
 │   ├── routes.rs              # Authentication, routing, and endpoint handlers
 │   ├── api.rs                 # Request and response types shared with the client
 │   └── state.rs               # Token check, store access, in-process sleep

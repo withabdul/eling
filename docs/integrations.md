@@ -260,7 +260,7 @@ Any MCP-compatible client can still use [`integrations/mcp/generic.json`](../int
 
 ## 8. Shared Server Mode
 
-All harnesses work with a shared server without template changes. Set `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` in the environment that starts the coding agent, and `eling hook` sends each event to the server. The client uploads new transcript turns and writes the returned rules to the local `AGENTS.md`. See **[Shared Server & Docker](server.md)**.
+All hook-based harnesses work with a shared server without template changes. The deprecated `eling mcp` server does not support remote mode. Set `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` in the environment that starts the coding agent, and `eling hook` sends each event to the server. The client uploads new transcript turns and writes the returned rules to the local `AGENTS.md`. See **[Shared Server & Docker](server.md)**.
 
 ---
 
@@ -296,7 +296,7 @@ Captures externally verified (`tool_verified`) tool outcomes with deterministic 
 ### `stop`
 
 1. Ignores non-final stops (`terminationReason != "NO_TOOL_CALL"`).
-2. Reads incremental transcript deltas from `transcriptPath` starting at the byte offset stored in `transcript_cursors`, sanitizing XML wrappers and appending turns to `L0`. Supported transcript lines are Antigravity, Codex rollout (`response_item`), and Cursor formats. A harness without a transcript file can send `turns` inline.
+2. Reads incremental transcript deltas from `transcriptPath` starting at the byte offset stored in `transcript_cursors`, sanitizing XML wrappers and appending turns to `L0`. Supported transcript lines are Antigravity, Codex rollout (`response_item`), and Cursor formats. With `--harness codex` or `--harness hermes`, a harness without a transcript file can send `turns` inline.
 3. Falls back to appending `lastUserInput` with an idempotency key (`<session>:stop:<sha256>`) if no transcript delta was ingested.
 4. If `unconsolidated_token_count() >= ELING_SLEEP_WATERMARK_TOKENS` (default `15,000`), spawns a detached one-shot `eling sleep` worker.
 
@@ -314,4 +314,4 @@ If your coding agent supports shell hooks, pipe a JSON payload into `eling hook 
 | Transcript JSONL Path | `transcriptPath`, `transcript_path` |
 | User Prompt | `lastUserInput`, `last_user_input`, `prompt`, `user_prompt`, `query`, `input` |
 | Tool Name / Args / Error | `toolCall.{id,name,args}`, `tool_name`/`toolName`, `tool_use_id`/`toolUseId`/`call_id`/`callId`, `tool_input`/`toolInput`, `command`/`cmd`, `error`/`stderr`/`exit_code`/`tool_response` |
-| Inline Turns (`stop`) | `turns`: array of `{ "role", "content" }` |
+| Inline Turns (`stop`, Codex and Hermes adapters) | `turns`: array of `{ "role", "content" }` |

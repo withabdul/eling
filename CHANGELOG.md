@@ -9,7 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - **Shared Server Mode (`eling serve`) & Remote Client:**
   - Added an optional HTTP/JSON server over the existing `memory.db` with bearer-token auth, body and result limits, and in-process sleep consolidation (`src/server/`).
-  - Added remote mode for the CLI and all harness hooks through `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` (`src/remote/`). Hooks upload transcript turns incrementally, sync `AGENTS.md`, and fail open when the server is not available.
+  - Added remote mode for the CLI and all harness hooks through `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` (`src/remote/`). Hooks upload transcript turns incrementally, sync `AGENTS.md`, and fail open when the server is not available. Hermes reports the error, so that `on_pre_compress(require_checkpoint=True)` can stop.
 - **Docker Packaging:** Added `Dockerfile`, `.dockerignore`, and `docker-compose.yml` (optional `ollama` / `llama-server` profiles), a container smoke test in CI, and multi-arch GHCR images on release tags.
 - **Cursor `sessionStart` hook** that injects active standing rules as `additional_context`.
 - **Hermes plugin `0.2.0`:** Added `on_session_switch` and removal mirroring from `previous_content`.
@@ -24,6 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Codex `hooks.json` template** now uses the nested format that Codex requires. The earlier `SessionStart`, `UserPromptSubmit`, and `Stop` entries did not run. Existing users must update `~/.codex/hooks.json` (see [`docs/integrations.md`](docs/integrations.md)).
 - `Stop` now reads Codex rollout transcripts and nested Cursor transcripts, and skips text that Codex injects.
 - Antigravity `invocationNum` is now read as 0-indexed, so the pre-invocation hook runs one time for each user turn.
+- Hermes tool receipts now have unique call IDs, and mirrored memory writes keep the session in which they started.
+- `Stop` no longer skips a transcript line that the agent has not finished writing.
 - Corrected the default rules path in the generic MCP template.
 
 ## [0.6.1] - 2026-12-10

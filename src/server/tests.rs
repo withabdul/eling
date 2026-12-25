@@ -1,5 +1,7 @@
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tempfile::{tempdir, TempDir};
@@ -224,4 +226,47 @@ fn server_ignores_transcript_paths_from_clients() {
         &json!({ "scope_uri": "space:work/proj:api" }),
     );
     assert_eq!(timeline.body, json!([]));
+}
+
+fn raw_exchange(address: &str, request: &str) -> Result<String> {
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.write_all(request.as_bytes())?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    Ok(response)
+}
+
+#[test]
+fn listener_rejects_abusive_requests_quickly() -> Result<()> {
+    let dir = tempdir()?;
+    let client = start_server(&dir)?;
+    let address = client.base_url().trim_start_matches("http://").to_string();
+    let cases = [
+        ("Content-Length: 18446744073709551615", "401"),
+        ("Content-Length: 104857600", "401"),
+        ("Content-Length: 99999999999999999999999", "400"),
+        ("Content-Length: 1\r\nContent-Length: 2", "400"),
+        ("Transfer-Encoding: chunked", "411"),
+    ];
+    let started = Instant::now();
+    for (header, status) in cases {
+        let request = format!("POST /v1/recall HTTP/1.1\r\nHost: eling\r\n{header}\r\n\r\n");
+        let response = raw_exchange(&address, &request)?;
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{header}: {response}"
+        );
+    }
+    let oversized = format!(
+        "POST /v1/recall HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 104857600\r\n\r\n"
+    );
+    assert!(raw_exchange(&address, &oversized)?.starts_with("HTTP/1.1 413 "));
+    let health = raw_exchange(&address, "GET /health?probe=1 HTTP/1.1\r\n\r\n")?;
+    assert!(health.starts_with("HTTP/1.1 200 OK"));
+    assert!(health.ends_with('}'));
+    let head = raw_exchange(&address, "HEAD /health HTTP/1.1\r\n\r\n")?;
+    assert!(head.ends_with("\r\n\r\n"));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    Ok(())
 }

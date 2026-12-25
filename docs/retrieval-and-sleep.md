@@ -4,7 +4,7 @@ This page explains the internals of search and background cleanup. You do not ne
 
 - **Recall:** Eling searches in several ways, combines the scores, removes duplicates, and shows the results in time order.
 - **Sleep:** a short background job turns raw history into clean, dated, searchable items.
-- **Forget:** one database transaction removes a topic and everything that depends on it.
+- **Forget:** one database transaction removes all matching records. A curated item that does not match the topic stays when it also has another source.
 
 This document explains how Eling retrieves context at query time (`src/retrieval/`) and how its off-path one-shot worker consolidates, curates, and indexes memory while idle (`src/sleep/`).
 
@@ -95,7 +95,7 @@ Each raw channel is normalized to `[0, 1]` using a blend of relative magnitude a
 
 #### Focused Context (`src/retrieval/focus.rs`)
 
-By default, long dialogue records (`>= 1,200` characters) are shortened before rendering: all `User:` turns stay verbatim, and only the 8 most query-relevant `Assistant:` turns stay. The selection is deterministic and does not call an LLM. Other records do not change. Use `eling recall --full` or `ELING_CONTEXT_FOCUS=0` to disable it.
+By default, long dialogue records (`>= 1,200` characters) are shortened before rendering: all `User:` turns stay (spaces and line breaks can change), and only the 8 most query-relevant `Assistant:` turns stay. The selection is deterministic and does not call an LLM. Other records do not change. Use `eling recall --full` or `ELING_CONTEXT_FOCUS=0` to disable it. For hooks in remote mode, set the variable on the server.
 
 ---
 

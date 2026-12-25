@@ -123,6 +123,8 @@ Because `ScopedVectorIndex` filters vectors matching the active query dimension,
 eling sleep --reembed --json
 ```
 
+For a shared server, change the embedding settings on the server host and restart `eling serve` first. `eling embed` on a client does not change the server.
+
 ---
 
 ## 3. Environment Variables

@@ -430,3 +430,19 @@ fn cursor_session_start_returns_standing_rules_for_the_active_scope() -> Result<
     assert!(context.contains("run bun test before pushing"));
     Ok(())
 }
+
+#[test]
+fn incomplete_transcript_line_is_read_after_it_is_finished() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("partial.jsonl");
+    let line = r#"{"role":"user","content":"We moved the queue to Redis"}"#;
+    let store = MemoryStore::open_in_memory()?;
+    let scope = ScopeUri::default_personal("eling");
+    let ingest =
+        || ingest_transcript_delta_with_author(&store, &path.to_string_lossy(), "p1", &scope, "me");
+    std::fs::write(&path, &line[..20])?;
+    assert_eq!(ingest()?, 0);
+    std::fs::write(&path, line)?;
+    assert_eq!(ingest()?, 1);
+    Ok(())
+}

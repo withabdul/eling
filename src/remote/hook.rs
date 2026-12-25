@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::core::domain::ScopeUri;
 use crate::core::error::Result;
@@ -15,6 +16,7 @@ use crate::store::MemoryStore;
 use super::RemoteClient;
 
 const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
+const UPLOAD_BUDGET: Duration = Duration::from_millis(800);
 
 pub struct RemoteHookCall<'a> {
     pub client: &'a RemoteClient,
@@ -87,6 +89,7 @@ fn send_transcript(
         cursors.set_transcript_cursor(&cursor_key, delta.next_cursor)?;
         return Ok(output);
     }
+    let started = Instant::now();
     let mut output = json!({});
     while let Some(batch) = batches.next() {
         request.transcript = batch;
@@ -96,6 +99,9 @@ fn send_transcript(
             .and_then(|next| next.first())
             .map_or(delta.next_cursor, |entry| entry.offset);
         cursors.set_transcript_cursor(&cursor_key, next_cursor)?;
+        if started.elapsed() >= UPLOAD_BUDGET {
+            break;
+        }
     }
     Ok(output)
 }

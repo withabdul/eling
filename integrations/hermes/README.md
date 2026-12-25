@@ -70,7 +70,7 @@ memory:
 
 ## Shared Server Mode
 
-Set `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` in the environment of the Hermes process to send hooks and tools to a shared [`eling serve`](https://github.com/withabdul/eling/blob/main/docs/server.md) instance. The plugin itself does not change. When the server is not reachable, `on_pre_compress(require_checkpoint=True)` raises an error instead of losing the checkpoint.
+Set `ELING_SERVER_URL` and `ELING_SERVER_TOKEN` in the environment of the Hermes process to send hooks and tools to a shared [`eling serve`](https://github.com/withabdul/eling/blob/main/docs/server.md) instance. The plugin itself does not change. On a new client, run `eling rules-sync` in the project folder before you start Hermes, because the plugin reads the local rules file one time at the start of the session. When the server is not reachable, `on_pre_compress(require_checkpoint=True)` raises an error instead of losing the checkpoint.
 
 ## Prompt-Cache Safety
 
